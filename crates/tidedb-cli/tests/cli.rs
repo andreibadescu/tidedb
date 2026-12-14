@@ -29,6 +29,9 @@ impl Cluster {
             c.gossip_interval_ms = 50;
             c.failure_timeout_ms = 600;
             c.repair_interval_secs = 0;
+            // The benchmark test saturates the CPU; on shared CI runners an unoptimized build can
+            // stall for more than the default 2 s, which would show up as timeouts.
+            c.request_timeout_ms = 10_000;
             if let Some(first) = nodes.first() {
                 c.seeds = vec![first.advertise.clone()];
             }
