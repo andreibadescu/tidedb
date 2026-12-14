@@ -2,7 +2,7 @@
 # and Grafana (with the TideDB dashboard).
 #
 #   cd deploy/compose && docker compose up -d --build --wait
-#   (or use the published image: TIDEDB_IMAGE=ghcr.io/andreibadescu/tidedb:0.1.0 docker compose up -d --wait)
+#   (or use the published image: TIDEDB_IMAGE=ghcr.io/andreibadescu/tidedb:0.1.1 docker compose up -d --wait)
 #   tidedb cluster status                 # node 1 is on 127.0.0.1:7070 (nodes 2, 3: 7080, 7090)
 #   open http://127.0.0.1:3000            # Grafana (anonymous viewer)  /  http://127.0.0.1:9090 Prometheus
 #   docker compose down -v                # stop and delete all data

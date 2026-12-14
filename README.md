@@ -60,7 +60,7 @@ scripts/cluster.sh down
 
 ## Run it in containers
 
-Published image: `ghcr.io/andreibadescu/tidedb` (tags: version, `main`, `sha-<commit>`).
+Published image: `ghcr.io/andreibadescu/tidedb` for `linux/amd64` and `linux/arm64` (tags: version, `main`, `sha-<commit>`).
 
 ```bash
 cd deploy/compose && docker compose up -d --build --wait
@@ -211,7 +211,6 @@ scripts/k8s-e2e.sh                              # Helm chart on kind: failures, 
 
 - TLS between nodes and for clients, and authentication
 - A Kubernetes operator that automates decommissioning on scale-in
-- Multi-architecture release images
 
 ## License
 

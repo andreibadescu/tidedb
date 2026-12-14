@@ -2,6 +2,6 @@ apiVersion: v2
 name: tidedb
 description: TideDB, a distributed Dynamo-style key-value database written in Rust
 type: application
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.1.1
+appVersion: "0.1.1"
 keywords: [database, key-value, nosql, distributed]

@@ -10,25 +10,48 @@
 ARG RUST_IMAGE=rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67
 ARG RUNTIME_IMAGE=debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
-FROM ${RUST_IMAGE} AS build
+# The build stage runs on the build machine's own architecture and cross-compiles for the target
+# (linux/amd64 or linux/arm64), so a multi-architecture build does not emulate the whole compile.
+FROM --platform=$BUILDPLATFORM ${RUST_IMAGE} AS build
+ARG TARGETARCH
 # Lower this (e.g. --build-arg CARGO_BUILD_JOBS=1) on machines with little memory.
 ARG CARGO_BUILD_JOBS=2
 ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS} \
     CARGO_PROFILE_RELEASE_DEBUG=0 \
     CARGO_PROFILE_RELEASE_STRIP=symbols \
     RUSTUP_TOOLCHAIN=1.100.0
+# Pick the Rust target; when it differs from the build machine, install a cross linker and the
+# target's standard library. TideDB has no C dependencies, so only linking needs the cross tools.
+RUN set -eux; \
+    case "$TARGETARCH" in \
+      amd64) target=x86_64-unknown-linux-gnu; gnu=x86-64-linux-gnu ;; \
+      arm64) target=aarch64-unknown-linux-gnu; gnu=aarch64-linux-gnu ;; \
+      *) echo "unsupported architecture: $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    echo "$target" > /rust-target; \
+    if [ "$(rustc -vV | sed -n 's/^host: //p')" != "$target" ]; then \
+      apt-get update; \
+      apt-get install -y --no-install-recommends "gcc-$gnu" "libc6-dev-$TARGETARCH-cross"; \
+      rm -rf /var/lib/apt/lists/*; \
+      rustup target add "$target"; \
+    fi
 WORKDIR /src
 COPY . .
 # Cache mounts keep the cargo registry and compiled dependencies between builds, so a code
 # change only recompiles TideDB itself.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
-    cargo build --release --locked -p tidedb-node -p tidedb-cli \
- && mkdir /out \
- && cp target/release/tidedb-server target/release/tidedb /out/
+    set -eux; \
+    target=$(cat /rust-target); \
+    if [ "$(rustc -vV | sed -n 's/^host: //p')" != "$target" ]; then \
+      export "CARGO_TARGET_$(echo "$target" | tr 'a-z-' 'A-Z_')_LINKER=${target%%-unknown-linux-gnu}-linux-gnu-gcc"; \
+    fi; \
+    cargo build --release --locked --target "$target" -p tidedb-node -p tidedb-cli; \
+    mkdir /out; \
+    cp "target/$target/release/tidedb-server" "target/$target/release/tidedb" /out/
 
 FROM ${RUNTIME_IMAGE}
-ARG VERSION=0.1.0
+ARG VERSION=0.1.1
 LABEL org.opencontainers.image.title="TideDB" \
       org.opencontainers.image.description="A distributed, Dynamo-style key-value database written in Rust" \
       org.opencontainers.image.version="${VERSION}" \

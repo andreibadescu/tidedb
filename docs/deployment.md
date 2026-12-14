@@ -33,6 +33,7 @@ tidedb health && tidedb put hello world
   Debian's security updates.
 - Both base images are pinned by digest.
 - On machines with little memory, pass `--build-arg CARGO_BUILD_JOBS=1`.
+- Multi-arch: `docker buildx build --platform linux/amd64,linux/arm64 -t tidedb .`
 
 **Runtime:**
 
@@ -43,6 +44,13 @@ tidedb health && tidedb put hello world
   advertise an address peers cannot reach.
 - Every other setting is a `TIDEDB_*` variable (see the configuration reference).
 - The health check runs `tidedb health`. `docker stop` drains, flushes and exits with code 0.
+
+**Architectures:** `linux/amd64` and `linux/arm64`, so the image also runs on Apple Silicon
+and Graviton. The build stage runs on the build machine's own architecture and cross-compiles
+Rust for the target with a cross linker. Only the runtime stage's package commands run under
+emulation, so a multi-arch build takes about the same time as a single one. The first
+published release was amd64-only and could not be pulled on an arm64 Mac, which is how this
+was found.
 
 **Size:** 113 MB unpacked (Debian slim is most of it), 45 MB compressed. The two binaries
 together are 7.8 MB.
