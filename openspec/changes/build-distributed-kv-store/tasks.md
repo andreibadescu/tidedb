@@ -83,18 +83,18 @@
 
 ## 11. Command-line client
 
-- [ ] 11.1 Implement `tidekv` global options (`--node`, `TIDEKV_NODE`, default `http://127.0.0.1:7070`) and `put` (including `-` for stdin), `get` (raw stdout) and `delete` with `--consistency` and exit codes 0/1/2; verify process tests for the round trip, missing key (exit 2) and unreachable node (exit 1 with the address)
-- [ ] 11.2 Implement `cluster status` (table and `--json`), `cluster repair`, `cluster cleanup`, `cluster decommission` and `cluster remove <node-id>`; verify a process test for the status table against a 3-node cluster
-- [ ] 11.3 Implement `bench` (ops, concurrency, value size, write ratio, consistency, multiple nodes) with hdrhistogram p50/p95/p99, throughput and error count; verify `tidekv bench --ops 10000 --concurrency 32 --write-ratio 1.0` against a local cluster prints those figures
-- [ ] 11.4 Document the CLI in `README.md` with examples; verify every example command runs as written
+- [x] 11.1 Implement `tidekv` global options (`--node`, `TIDEKV_NODE`, default `http://127.0.0.1:7070`) and `put` (including `-` for stdin), `get` (raw stdout) and `delete` with `--consistency` and exit codes 0/1/2; verify process tests for the round trip, missing key (exit 2) and unreachable node (exit 1 with the address)
+- [x] 11.2 Implement `cluster status` (table and `--json`), `cluster repair`, `cluster cleanup`, `cluster decommission` and `cluster remove <node-id>`; verify a process test for the status table against a 3-node cluster
+- [x] 11.3 Implement `bench` (ops, concurrency, value size, write ratio, consistency, multiple nodes) with hdrhistogram p50/p95/p99, throughput and error count; verify `tidekv bench --ops 10000 --concurrency 32 --write-ratio 1.0` against a local cluster prints those figures
+- [x] 11.4 Document the CLI in `README.md` with examples; verify every example command runs as written
 
 ## 12. End-to-end checks and showcase
 
-- [ ] 12.1 Add `scripts/cluster.sh` (`up`, `down`, `kill <n>`, `restart <n>`, `status`, logs per node) for a 3-node local cluster from the release build; verify `up`, a put/get, `kill 3`, a quorum write, `restart 3` and a read from node 3 all work
-- [ ] 12.2 Add the chaos test (concurrent quorum writers, random node kills/restarts, final repair, every acknowledged write readable at `quorum`) as an ignored test; verify `cargo test -- --ignored chaos` passes three runs in a row
-- [ ] 12.3 Run the benchmarks (storage micro-benchmark and `tidekv bench` at `one`/`quorum`/`all` on the local cluster) and record the results with the machine spec in `docs/benchmarks.md`; verify the numbers come from this run
-- [ ] 12.4 Finish `README.md` with the architecture diagram, a 5-minute demo walkthrough (start cluster, write, kill a node, still read and write, restart, see hints and repair heal it), a design highlights list and links to the docs; verify the walkthrough runs end to end as written
-- [ ] 12.5 Run the full verification (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `scripts/check-dep-age.sh`) and check every spec scenario has a covering test, recording the scenario-to-test map in `docs/testing.md`; verify all commands pass and no scenario is unmapped
+- [x] 12.1 Add `scripts/cluster.sh` (`up`, `down`, `kill <n>`, `restart <n>`, `status`, logs per node) for a 3-node local cluster from the release build; verify `up`, a put/get, `kill 3`, a quorum write, `restart 3` and a read from node 3 all work
+- [x] 12.2 Add the chaos test (concurrent quorum writers, random node kills/restarts, final repair, every acknowledged write readable at `quorum`) as an ignored test; verify `cargo test -- --ignored chaos` passes three runs in a row
+- [x] 12.3 Run the benchmarks (storage micro-benchmark and `tidekv bench` at `one`/`quorum`/`all` on the local cluster) and record the results with the machine spec in `docs/benchmarks.md`; verify the numbers come from this run
+- [x] 12.4 Finish `README.md` with the architecture diagram, a 5-minute demo walkthrough (start cluster, write, kill a node, still read and write, restart, see hints and repair heal it), a design highlights list and links to the docs; verify the walkthrough runs end to end as written
+- [x] 12.5 Run the full verification (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `scripts/check-dep-age.sh`) and check every spec scenario has a covering test, recording the scenario-to-test map in `docs/testing.md`; verify all commands pass and no scenario is unmapped
 
 ## Workflow follow-up
 

@@ -145,7 +145,8 @@ replays the log to rebuild the memtable.
 - **Group commit.** At a few milliseconds per fsync, one fsync per write would cap a node at a
   few hundred writes per second. Instead, one writer thread takes every write that is waiting,
   appends them all, fsyncs once and acknowledges them all. In `docs/benchmarks.md`, 8
-  concurrent writers reach about 1,000 durable writes/s, and 64 writers about 13,800.
+  concurrent writers reach about 1,000 durable writes/s, and 64 writers about 11,000 on the
+  same disk.
 - **Sync modes.** `--wal-sync always` (default) fsyncs before acknowledging. `--wal-sync
   interval` fsyncs every 100 ms instead. A process crash still loses nothing, because the data
   is in the OS cache, but a power cut can lose the last interval. That is the same trade-off

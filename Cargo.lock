@@ -1335,9 +1335,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "futures",
  "hdrhistogram",
- "rand",
  "reqwest",
  "serde",
  "serde_json",
@@ -1353,7 +1351,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
- "bytes",
  "clap",
  "futures",
  "hyper",
@@ -1369,7 +1366,6 @@ dependencies = [
  "tidekv-types",
  "tokio",
  "tokio-util",
- "tower",
  "tracing",
  "tracing-subscriber",
  "uuid",

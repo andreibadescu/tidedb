@@ -87,6 +87,7 @@ Choice and details:
   - Flush and compaction run on a background thread.
   - **Why:** file I/O is blocking anyway (tokio's `fs` is a wrapper over a thread pool), and synchronous code is easier to test and reason about.
 - **Data directory lock:** an exclusive file lock (`std::fs::File::lock`) stops two processes from opening the same directory.
+- **`fsync` switch:** `--unsafe-no-fsync` (like etcd's flag of the same name) turns every fsync off. It is for tests and throwaway clusters. A process crash still loses nothing, because written data is in the OS cache, but a power cut does.
 
 ```
 data/
@@ -124,7 +125,9 @@ Alternatives:
 - **gRPC (tonic):** it has typed contracts and streaming, but it needs a protobuf toolchain in the build and is harder to poke at by hand. It is a reasonable later upgrade behind the same internal interface.
 - **Custom TCP protocol:** it is fastest, but it means writing framing, connection management and timeouts by hand.
 
-The coordinator talks to replicas through a `ReplicaClient` trait. A local replica is called in-process without HTTP, and tests can inject failures.
+The coordinator talks to replicas through a `Transport` (the peer client). A local replica is called in-process without HTTP. Tests simulate network partitions by blocking addresses on the transport.
+
+The servers use a small custom accept loop on hyper instead of `axum::serve`. Every connection task is owned by the loop, so a test can simulate `kill -9` by dropping them all at once, while a normal shutdown still drains in-flight requests.
 
 ### 5. Partitioning: consistent hashing with virtual nodes
 
@@ -229,9 +232,10 @@ The coordinator talks to replicas through a `ReplicaClient` trait. A local repli
 | CLI and config | clap 4.6.10 (derive, env) |
 | Logging | tracing 0.1.44, tracing-subscriber 0.3.23 |
 | Hashing and checksums | xxhash-rust 0.8.21 (xxh3), crc32fast 1.5.6 |
-| Utilities | bytes 1.12.2, uuid 1.29.3 (v4), rand 0.10.4, thiserror 2.0.21, anyhow 1.0.105 |
+| HTTP server internals | hyper 1.13.0, hyper-util 0.1.21 (custom accept loop, see decision 4) |
+| Utilities | uuid 1.29.3 (v4), rand 0.10.4, thiserror 2.0.21, anyhow 1.0.105 |
 | Benchmark | hdrhistogram 7.6.0 |
-| Tests only | tempfile 3.27.0, plus proptest (version checked against the 7-day rule at implementation time) |
+| Tests only | tempfile 3.27.0, proptest 1.12.0 |
 
 - **Error handling:** `thiserror` for library error types and `anyhow` only in the binaries.
 - **Transitive dependencies:** a script under `scripts/` checks every crate in `Cargo.lock` against the 7-day rule using the crates.io API. If something resolves too new, `cargo update --precise` pins it back.
@@ -248,7 +252,7 @@ The coordinator talks to replicas through a `ReplicaClient` trait. A local repli
 - **Model-based property test** for storage: random puts, deletes, flushes, compactions and restarts are applied both to the engine and to a simple `BTreeMap` model, and the two must agree on every read.
 - **In-process cluster harness** (`tidekv-node/tests/`):
   - Starts N nodes in one test process on port 0, each with its own temp directory and fast timings.
-  - Can stop a node without a clean shutdown (a simulated crash), start it again with the same directory, or block traffic to it through the `ReplicaClient` trait.
+  - Can stop a node without a clean shutdown (a simulated crash), start it again with the same directory, or block traffic to it through the transport.
   - Every replication, membership and repair scenario in the specs becomes a test here.
 - **Process tests** use the real `tidekv-server` binary (`CARGO_BIN_EXE_*`) for scenarios that need a real process: SIGTERM, JSON log format, env-var config, exit codes, and the CLI against a running node.
 - **Chaos test (ignored by default; run with `cargo test -- --ignored chaos`):**
