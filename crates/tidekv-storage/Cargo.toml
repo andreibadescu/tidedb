@@ -1,0 +1,22 @@
+[package]
+name = "tidekv-storage"
+description = "TideKV single-node storage engine: an LSM tree with a write-ahead log, SSTables, bloom filters and compaction"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+tidekv-types.workspace = true
+crc32fast.workspace = true
+postcard.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+xxhash-rust.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+rand.workspace = true
+tempfile.workspace = true

@@ -1,0 +1,236 @@
+# TideKV architecture
+
+This guide explains how TideKV works and why it is built this way. It assumes no database
+background. Each section starts with the idea in plain words, then shows how TideKV
+implements it and what the trade-off is.
+
+## The big picture
+
+TideKV is a **key-value store**: you `put` a value under a key, `get` it back and `delete`
+it, like a dictionary that lives on several machines. It is **distributed**: data is spread
+over a cluster of nodes and copied to several of them, so the cluster keeps working when
+machines fail.
+
+```
+                    clients (curl, the tidekv CLI, applications)
+                                    │  HTTP  :7070
+          ┌─────────────────────────┼─────────────────────────┐
+          ▼                         ▼                         ▼
+   ┌─────────────┐           ┌─────────────┐           ┌─────────────┐
+   │   node A    │◄─────────►│   node B    │◄─────────►│   node C    │
+   │             │  peer API │             │  peer API │             │
+   │ coordinator │   :7071   │ coordinator │   :7071   │ coordinator │
+   │ gossip      │  gossip,  │ gossip      │           │ gossip      │
+   │ hints       │  replicas,│ hints       │           │ hints       │
+   │ repair      │  repair   │ repair      │           │ repair      │
+   │ ┌─────────┐ │           │ ┌─────────┐ │           │ ┌─────────┐ │
+   │ │ storage │ │           │ │ storage │ │           │ │ storage │ │
+   │ │  (LSM)  │ │           │ │  (LSM)  │ │           │ │  (LSM)  │ │
+   │ └─────────┘ │           │ └─────────┘ │           │ └─────────┘ │
+   └─────────────┘           └─────────────┘           └─────────────┘
+```
+
+Every node runs the same program, and no node is in charge. A request can go to any node,
+which then acts as **coordinator** for it: it works out which nodes hold the key and talks
+to them.
+
+| Layer | Question it answers | Section |
+|---|---|---|
+| Timestamps | Which of two writes to the same key is newer? | [Timestamps](#timestamps-and-last-write-wins) |
+| Storage engine | How does one node store data safely and quickly? | [Storage](#storage-engine-one-node) |
+| Partitioning | Which nodes store a given key? | [Partitioning](#partitioning-which-nodes-store-a-key) |
+| Membership | Which nodes are in the cluster, and which are alive? | [Membership](#membership-who-is-in-the-cluster) |
+| Replication | How are copies kept, and how many must answer? | [Replication](#replication-keeping-n-copies) |
+| Hinted handoff | What happens to writes for a node that is down? | [Hinted handoff](#hinted-handoff) |
+| Anti-entropy | How do copies that drifted apart get fixed? | [Anti-entropy](#anti-entropy-repair) |
+
+The code follows the same split:
+
+| Crate | Contents |
+|---|---|
+| `tidekv-types` | timestamps, the hybrid logical clock, records, consistency levels, API bodies |
+| `tidekv-storage` | the single-node storage engine |
+| `tidekv-node` | membership, partitioning, replication, hints, repair, HTTP APIs, the `tidekv-server` binary |
+| `tidekv-cli` | the `tidekv` command-line client and benchmark |
+
+## Timestamps and last-write-wins
+
+**The problem.** With no single master, two clients can write the same key at the same
+moment through different nodes. The replicas may receive the two writes in different orders.
+They need a rule that every node applies the same way, so they all end up holding the same
+value.
+
+**The rule: last write wins (LWW).** Every write carries a timestamp, and every node keeps
+the version with the highest timestamp. Cassandra and DynamoDB use this rule.
+
+**Why not plain wall-clock time?** Server clocks drift, and NTP can step a clock backwards.
+A node whose clock jumped back a minute would stamp new writes as older than writes it
+made a minute ago, and those new writes would lose.
+
+**Hybrid logical clocks (HLC).** TideKV stamps writes with a hybrid logical clock: wall-clock
+time plus a counter.
+
+- If the wall clock has moved forward, use it and reset the counter.
+- If it has not (same millisecond, or the clock went backwards), keep the last time and add
+  one to the counter.
+- When a node receives a timestamp from another node that is ahead of its own clock, it moves
+  its clock forward to that timestamp. Anything it stamps afterwards is newer.
+
+A timestamp has three parts, compared in order:
+
+```
+1765720000000 . 3 . 88123
+└─ wall ms ─┘  │   └─ node tiebreak (from the node ID), so two writes never tie
+         logical counter
+```
+
+This is the text form you see in API responses and the `X-TideKV-Timestamp` header.
+
+**What this guarantees:**
+
+- Timestamps issued by one node always increase, even if its system clock goes backwards.
+- If node B stored a write from node A and then stamps an overwrite of the same key, B's
+  overwrite is newer, even if B's wall clock is behind A's.
+- Every replica picks the same winner, so replicas converge.
+
+**What it does not guarantee (the trade-off):**
+
+- If two clients write the same key at truly the same time, one write silently wins and the
+  other is lost. Systems such as Riak use *vector clocks* to detect this and return both
+  values ("siblings") for the application to merge. That is more powerful but pushes
+  complexity onto every client. LWW keeps the API simple.
+- A node whose clock is far ahead can make its writes win for a while. TideKV accepts such
+  timestamps, because rejecting them would break replication, but logs a warning when one is
+  more than `max_clock_drift` (60 s) ahead. Run NTP on every node.
+
+Code: `crates/tidekv-types/src/hlc.rs` and `timestamp.rs`.
+
+## Storage engine (one node)
+
+**The problem.** A database must not lose a write it has confirmed, even if the power goes out
+a millisecond later, and it must stay fast. Disks are slow at writing to random places in a
+file and fast at appending to the end.
+
+**The idea: a log-structured merge tree (LSM tree).** TideKV never edits a data file in place.
+Cassandra, RocksDB, LevelDB and ScyllaDB all use this design.
+
+```
+ put(k, v, ts)
+     │
+     ├──► 1. append to the write-ahead log (WAL) on disk ──► fsync ──► acknowledge
+     │
+     └──► 2. insert into the memtable (sorted, in memory)
+                    │  when it reaches 4 MiB
+                    ▼
+            3. write it out as an SSTable (sorted, immutable file); delete that WAL segment
+                    │  when 4 SSTables of similar size exist
+                    ▼
+            4. compaction merges them into one bigger SSTable
+```
+
+### Write-ahead log: surviving a crash
+
+The memtable lives in RAM and disappears if the process dies. The write-ahead log is the
+safety net: every write is appended to it before it is acknowledged. On restart the node
+replays the log to rebuild the memtable.
+
+- **Torn writes.** If the power fails halfway through an append, the last record is cut short.
+  Each record is framed as `length | CRC32 checksum | data`. On replay, the first record that
+  is too short or fails its checksum marks the end of the log, and everything before it is
+  recovered.
+- **`fsync`.** Writing a file normally only reaches the operating system's cache. `fsync`
+  forces the data onto the disk. Only then does it survive a power cut. On macOS TideKV gets
+  the stronger `F_FULLFSYNC` (Rust's `sync_data` uses it), which also flushes the drive's own
+  cache and takes a few milliseconds.
+- **Group commit.** At a few milliseconds per fsync, one fsync per write would cap a node at a
+  few hundred writes per second. Instead, one writer thread takes every write that is waiting,
+  appends them all, fsyncs once and acknowledges them all. In `docs/benchmarks.md`, 8
+  concurrent writers reach about 1,000 durable writes/s, and 64 writers about 13,800.
+- **Sync modes.** `--wal-sync always` (default) fsyncs before acknowledging. `--wal-sync
+  interval` fsyncs every 100 ms instead. A process crash still loses nothing, because the data
+  is in the OS cache, but a power cut can lose the last interval. That is the same trade-off
+  as Cassandra's `commitlog_sync: periodic`.
+
+### Memtable and SSTables: sorted data
+
+The **memtable** is a sorted map in memory. When it holds about 4 MiB, it is frozen. A fresh
+memtable takes new writes, so writes never stop. The frozen one is written to disk as an
+**SSTable** ("sorted string table"), and the log segment that covered it is deleted.
+
+An SSTable is never modified after it is written. Its layout:
+
+```
+[data block]*     ~4 KiB of sorted records each, with a CRC32
+[index]           first key of every data block and where the block starts
+[bloom filter]    "is this key possibly in this file?"
+[meta]            record count, smallest/largest token, oldest/newest timestamp
+[footer]          where each section starts, format version, checksum, magic number
+```
+
+- **Sorted by token, not by key.** Records are ordered by `(token, key)`, where
+  `token = xxh3_64(key)` is the key's position on the hash ring (see Partitioning). The
+  cluster moves and repairs data one ring range at a time, and with this order a range is one
+  sequential read. Cassandra does the same. The cost is that there is no "list keys in
+  alphabetical order", which TideKV does not offer.
+- **Finding a key** reads one 4 KiB block. A binary search over the in-memory index picks the
+  block, and the block is scanned.
+- **Atomic files.** Files are written under a `.tmp` name, fsynced and then renamed. A rename
+  is atomic, so a crash leaves either no file or a complete file. The list of live SSTables
+  is kept in a small `MANIFEST` file, replaced the same way. Files not listed in it are
+  leftovers from a crash and are deleted at startup.
+- **Corruption.** Every checksum is verified when a file is opened. A damaged file stops the
+  node from starting, with an error naming the file, instead of serving wrong data.
+
+### Bloom filters: skipping files
+
+A read may need to check the memtable and several SSTables. A **bloom filter** is a small bit
+array per file that answers "definitely not here" or "maybe here". Adding a key sets 7 bits
+chosen by hashing the key. A lookup checks those 7 bits, and if any is 0 the key was never
+added. With about 10 bits per key, "maybe" is wrong about 1% of the time. Most files that do
+not hold a key are skipped without reading them. A unit test measures the false-positive rate
+on 100,000 keys, and an engine test checks that missing keys rarely read a data block.
+
+### Reads: highest timestamp wins
+
+Replicas receive writes out of order (hints and repair deliver old writes late). So "the
+newest file wins" would be wrong. A read checks every place the key might be and keeps the
+version with the highest timestamp. To stay fast, it skips any file whose bloom filter says
+no, or whose newest timestamp is older than the best version already found.
+
+### Deletes: tombstones
+
+Deleting a key writes a **tombstone**: a record that says "deleted at timestamp T". It hides
+every older version. If the data were simply erased, a replica that missed the delete could
+later hand the old value back through repair, and the key would "come back from the dead".
+
+### Compaction: cleaning up
+
+Every flush adds a file, and reads get slower as files pile up. **Compaction** merges files.
+It streams them together in sorted order (a k-way merge) and keeps only the newest version of
+each key.
+
+- **Size-tiered** (Cassandra's default): when 4 or more files of similar size exist (within
+  2x of each other), merge them. Files under 1 MiB count as 1 MiB, so small ones group
+  together. The alternative, *leveled* compaction (RocksDB's default), reads faster but
+  rewrites data more often and is more complex.
+- **Purging tombstones.** A tombstone cannot be kept forever, or deleted data would fill the
+  disk. Once it is older than the **grace period** (`--gc-grace-secs`, default 10 days), it
+  is dropped, together with the value it hid. There is one safety rule: if a file *outside*
+  this compaction might still hold an older value for the key (checked with its bloom filter),
+  the tombstone stays. Otherwise dropping it would bring that older value back.
+- **The operating rule behind the grace period.** Every replica must receive the delete
+  (through hints or repair) within the grace period. A node that was down for longer must have
+  its data wiped before it rejoins. See `docs/operations.md`.
+
+### How it is tested
+
+- Unit tests for each piece: WAL torn and corrupt tails, SSTable round trip and corruption
+  detection, bloom filter accuracy, compaction and tombstone purging.
+- A **model-based property test** (`crates/tidekv-storage/tests/model.rs`). It runs 256
+  random sequences of puts, deletes, flushes, compactions, clean restarts and simulated
+  crashes against both the engine and a plain in-memory map, and they must agree after every
+  step. With the tombstone safety rule deliberately disabled, the test fails, which shows it
+  can catch that bug.
+- A micro-benchmark: `cargo run --release -p tidekv-storage --example storage_bench`.
+
+Code: `crates/tidekv-storage/src/`.

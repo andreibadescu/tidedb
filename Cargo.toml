@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = ["crates/tidekv-types", "crates/tidekv-storage", "crates/tidekv-node", "crates/tidekv-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+
+# Every direct dependency is pinned with `=` to a version that was at least 7 days old when chosen.
+# scripts/check-dep-age.sh checks the whole Cargo.lock against the same rule.
+[workspace.dependencies]
+tidekv-types = { path = "crates/tidekv-types" }
+tidekv-storage = { path = "crates/tidekv-storage" }
+tidekv-node = { path = "crates/tidekv-node" }
+
+anyhow = "=1.0.105"
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "query", "tokio"] }
+bytes = "=1.12.2"
+clap = { version = "=4.6.10", features = ["derive", "env"] }
+crc32fast = "=1.5.6"
+futures = "=0.3.34"
+hdrhistogram = { version = "=7.6.0", default-features = false }
+hyper = { version = "=1.13.0", features = ["http1", "server"] }
+hyper-util = { version = "=0.1.21", features = ["tokio", "service"] }
+postcard = { version = "=1.2.0", features = ["alloc"] }
+proptest = "=1.12.0"
+rand = "=0.10.4"
+reqwest = { version = "=0.13.5", default-features = false }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.156"
+tempfile = "=3.27.0"
+thiserror = "=2.0.21"
+tokio = { version = "=1.54.1", features = ["full"] }
+tokio-util = { version = "=0.7.20", features = ["rt"] }
+tower = { version = "=0.5.3", default-features = false }
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "fmt"] }
+uuid = { version = "=1.29.3", features = ["v4", "serde"] }
+xxhash-rust = { version = "=0.8.21", features = ["xxh3"] }
+
+[profile.release]
+debug = "line-tables-only"

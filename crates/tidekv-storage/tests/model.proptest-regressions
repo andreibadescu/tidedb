@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 2d6bd6beee3c4660f6b0d8a40733231195eb752bc2b885c2364e953f1be86f9c # shrinks to ops = [Delete { key: 13, wall: 294 }, Compact, Put { key: 13, value: [], wall: 0 }]
+cc c14dff9f712af724327ebe6ca09091aeb9697690a806f52f759335151fba3675 # shrinks to ops = [Put { key: 0, value: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], age: 0 }, Put { key: 16, value: [0], age: 38 }, Put { key: 18, value: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], age: 0 }, Put { key: 23, value: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], age: 0 }, Put { key: 1, value: [0, 0], age: 0 }, Flush, Delete { key: 8, age: 0 }, Flush, Delete { key: 16, age: 0 }, Restart, Tick(144), Tick(63), Tick(52), Tick(42), MaybeCompact]
