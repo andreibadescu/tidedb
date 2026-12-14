@@ -64,14 +64,15 @@ impl HintStore {
         encode_frame(&payload, &mut frame);
         let mut open = self.open.lock().unwrap();
         let result = (|| -> std::io::Result<bool> {
-            if !open.contains_key(&target) {
-                let f = OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(self.path(target, "log"))?;
-                open.insert(target, f);
-            }
-            let file = open.get_mut(&target).unwrap();
+            let file = match open.entry(target) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(v) => v.insert(
+                    OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(self.path(target, "log"))?,
+                ),
+            };
             if file.metadata()?.len() + frame.len() as u64 > self.max_bytes {
                 return Ok(false);
             }

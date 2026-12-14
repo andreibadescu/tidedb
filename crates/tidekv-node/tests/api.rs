@@ -81,9 +81,13 @@ async fn oversized_values_and_keys_are_413() {
         c.put("max", vec![b'x'; MAX_VALUE_LEN], None).await.status,
         200
     );
-    for size in [MAX_VALUE_LEN + 1, MAX_VALUE_LEN * 3] {
-        let r = c.put("big", vec![b'x'; size], None).await;
-        assert_eq!(r.status, 413, "{size}");
+    let r = c.put("big", vec![b'x'; MAX_VALUE_LEN + 1], None).await;
+    assert_eq!(r.status, 413);
+    assert_eq!(r.error_code(), "too_large");
+    // A much larger body is rejected before it is fully read. The server answers 413 and
+    // closes the connection, so a client that is still uploading may see a reset instead.
+    if let Some(r) = c.try_put("big", vec![b'x'; MAX_VALUE_LEN * 3], None).await {
+        assert_eq!(r.status, 413);
         assert_eq!(r.error_code(), "too_large");
     }
     let r = c.put(&"k".repeat(1025), "v", None).await;
