@@ -6,13 +6,17 @@
 pub mod api;
 pub mod config;
 pub mod error;
+mod gossip;
 mod http;
 pub mod identity;
 pub mod logging;
+pub mod membership;
 pub mod node;
 pub mod peer_api;
+pub mod protocol;
 pub mod ring;
 pub mod runtime;
+pub mod transport;
 
 pub use config::Config;
 pub use runtime::{RunningNode, StartOptions};

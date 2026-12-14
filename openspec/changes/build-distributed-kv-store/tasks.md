@@ -43,13 +43,13 @@
 
 ## 6. Cluster membership
 
-- [ ] 6.1 Implement the peer HTTP server and peer client (postcard bodies, pooled reqwest client, per-request timeouts) behind a `ReplicaClient`-style transport trait with an in-process implementation for local calls; verify a unit/integration test of a round-trip internal call
-- [ ] 6.2 Implement member state, the `(generation, version)` merge rule, heartbeat ticks and gossip rounds (random live peer, occasional down peer and seed); verify unit tests for merge precedence, restart generation winning over stale entries, and `left` not being revived by stale gossip
-- [ ] 6.3 Implement the join handshake through seeds (settings validation, retry while seeds are unreachable, self-seed single-node start) with a bootstrap hook that completes immediately for now; verify tests for "mismatched replication factor" refusal and "seed temporarily unavailable"
-- [ ] 6.4 Implement the local failure detector (`down` after `failure_timeout`, `up` on newer heartbeat, ring positions kept) and ring rebuild on membership change; verify tests for peer crash and peer recovery within the spec deadlines
-- [ ] 6.5 Build the in-process cluster test harness (start N nodes on port 0 with temp dirs and fast timings, crash, restart with the same dir, partition a node via the transport trait, `eventually(deadline, cond)` helper); verify tests for "three nodes form a cluster", "indirect discovery" and "address change"
-- [ ] 6.6 Implement `GET /v1/cluster` (cluster name, RF, members with status, positions and ring share); verify a test that a healthy 3-node cluster reports three `up` members whose shares sum to 100%
-- [ ] 6.7 Write the membership section of `docs/architecture.md` (gossip, heartbeats, generations, failure detection, why `down` is local); verify it describes the implemented defaults
+- [x] 6.1 Implement the peer HTTP server and peer client (postcard bodies, pooled reqwest client, per-request timeouts) behind a `ReplicaClient`-style transport trait with an in-process implementation for local calls; verify a unit/integration test of a round-trip internal call
+- [x] 6.2 Implement member state, the `(generation, version)` merge rule, heartbeat ticks and gossip rounds (random live peer, occasional down peer and seed); verify unit tests for merge precedence, restart generation winning over stale entries, and `left` not being revived by stale gossip
+- [x] 6.3 Implement the join handshake through seeds (settings validation, retry while seeds are unreachable, self-seed single-node start) with a bootstrap hook that completes immediately for now; verify tests for "mismatched replication factor" refusal and "seed temporarily unavailable"
+- [x] 6.4 Implement the local failure detector (`down` after `failure_timeout`, `up` on newer heartbeat, ring positions kept) and ring rebuild on membership change; verify tests for peer crash and peer recovery within the spec deadlines
+- [x] 6.5 Build the in-process cluster test harness (start N nodes on port 0 with temp dirs and fast timings, crash, restart with the same dir, partition a node via the transport trait, `eventually(deadline, cond)` helper); verify tests for "three nodes form a cluster", "indirect discovery" and "address change"
+- [x] 6.6 Implement `GET /v1/cluster` (cluster name, RF, members with status, positions and ring share); verify a test that a healthy 3-node cluster reports three `up` members whose shares sum to 100%
+- [x] 6.7 Write the membership section of `docs/architecture.md` (gossip, heartbeats, generations, failure detection, why `down` is local); verify it describes the implemented defaults
 
 ## 7. Replication and coordination
 

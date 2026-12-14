@@ -293,3 +293,71 @@ TideKV keeps random placement with 128 tokens, because it is simple and the bala
 measurable.
 
 Code: `crates/tidekv-node/src/ring.rs`.
+
+## Membership: who is in the cluster
+
+**The problem.** Every node needs the same answer to "which nodes are in the cluster and
+where are their tokens?". It also needs its own answer to "which of them are alive right
+now?". There is no central server to ask, because that server would be a single point of
+failure.
+
+### Joining through seeds
+
+A new node is started with `--seeds`: the peer addresses of one or more existing nodes. It
+sends a **join request** to a seed. The seed checks that the cluster name, replication factor
+and virtual-node count match, and refuses the node otherwise, logging both values. If they
+match, the seed replies with everything it knows about the cluster.
+
+A node is **its own seed** when `--seeds` is empty or contains its own address. If no other
+seed answers, it starts a new cluster on its own. A node that is not a seed keeps retrying
+and stays *not ready* until a seed answers.
+
+### Gossip: spreading news like a rumour
+
+Every second (`--gossip-interval-ms`), each node:
+
+1. Increases its own **heartbeat** counter.
+2. Sends its whole view of the cluster to one random live peer. The peer merges it and
+   replies with its own view, so both learn from one exchange ("push-pull").
+3. Sometimes also contacts a node it thinks is down, to notice when it comes back, and a seed,
+   which reconnects groups of nodes that lost track of each other.
+
+News reaches every node in about log₂(N) rounds, so a node can learn about a peer without ever
+talking to it directly. A test checks exactly that.
+
+Each node's entry in the view has a **generation** (incremented on every restart and stored
+in `node.json`) and a **version** (incremented on every heartbeat and state change). When two
+views disagree about a node, the entry with the higher `(generation, version)` wins. Fresh
+news always replaces stale rumours, and after a restart the node's new generation, including
+a new address, wins over everything said about its previous run.
+
+### Failure detection: deciding locally
+
+A node marks a peer **down** when it has not seen that peer's heartbeat increase for
+`--failure-timeout-ms` (5 s). It marks it **up** again as soon as a newer heartbeat arrives.
+
+- **`down` is never gossiped.** Each node decides for itself. If "down" were gossiped, one
+  node with a bad network link could convince the whole cluster that a healthy peer died.
+- **A down node keeps its ring positions.** Most failures are temporary (restart, network
+  blip). If the ring changed every time a node blinked, data would move back and forth.
+  Instead, the other replicas cover for it, and hinted handoff and repair catch it up when it
+  returns. Removing a node for good is an explicit operator action (see Topology changes).
+
+### Member states
+
+| State | Meaning | Owns data now? | Gets writes? |
+|---|---|---|---|
+| `joining` | new node receiving its share of the data | no (not used for reads) | yes, as an extra copy |
+| `up` | normal member | yes | yes |
+| `down` | (local view) no recent heartbeat | yes | a hint is stored for it instead |
+| `leaving` | handing its data to the nodes that take over | yes | yes |
+| `left` | removed; remembered for 3 days so stale gossip cannot revive it | no | no |
+
+The cluster status endpoint shows each member as seen by the node you ask:
+
+```bash
+curl -s http://127.0.0.1:7070/v1/cluster
+```
+
+Code: `crates/tidekv-node/src/membership.rs` (merge rules, liveness, rings) and `gossip.rs`
+(join handshake, gossip rounds).

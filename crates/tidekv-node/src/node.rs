@@ -14,6 +14,9 @@ use uuid::Uuid;
 use crate::config::Config;
 use crate::error::RequestError;
 use crate::identity::Identity;
+use crate::membership::{MemberState, Membership, RingChange, Status};
+use crate::ring::tokens_for;
+use crate::transport::Transport;
 
 /// Result of a successful write.
 #[derive(Debug, Clone, Copy)]
@@ -32,7 +35,10 @@ pub struct Node {
     pub peer_addr: String,
     pub hlc: Hlc,
     pub storage: Arc<Engine>,
+    pub membership: Arc<Membership>,
+    pub transport: Arc<Transport>,
     identity: Mutex<Identity>,
+    exit: CancellationToken,
     /// Cancelled when the node stops; background loops watch it.
     pub(crate) stop: CancellationToken,
     pub(crate) tasks: Mutex<JoinSet<()>>,
@@ -47,11 +53,37 @@ pub(crate) struct NodeParts {
     pub peer_addr: String,
     pub hlc: Hlc,
     pub storage: Arc<Engine>,
+    pub exit: CancellationToken,
+    pub transport: Arc<Transport>,
 }
 
 impl Node {
     pub(crate) fn new(parts: NodeParts) -> Arc<Self> {
+        let id = &parts.identity;
+        let me = MemberState {
+            id: id.node_id,
+            peer_addr: parts.peer_addr.clone(),
+            client_addr: parts.client_addr.clone(),
+            generation: id.generation,
+            version: 0,
+            status: if id.bootstrapped {
+                Status::Up
+            } else {
+                Status::Joining
+            },
+            tokens: tokens_for(id.node_id, parts.config.vnodes),
+            left_at_ms: 0,
+        };
+        let membership = Membership::new(
+            me,
+            parts.config.replication_factor,
+            parts.config.failure_timeout(),
+            Duration::from_secs(parts.config.left_retention_secs),
+        );
         Arc::new(Node {
+            membership: Arc::new(membership),
+            transport: parts.transport,
+            exit: parts.exit,
             id: parts.identity.node_id,
             data_dir: parts.config.data_dir.clone(),
             config: parts.config,
@@ -169,23 +201,41 @@ impl Node {
     }
 
     pub fn cluster_status(&self) -> ClusterStatus {
-        let id = self.identity();
+        let shares = self.membership.current_ring().primary_shares();
         ClusterStatus {
             cluster_name: self.config.cluster_name.clone(),
             replication_factor: self.config.replication_factor,
             vnodes: self.config.vnodes,
             node_id: self.id.to_string(),
-            members: vec![MemberStatus {
-                node_id: self.id.to_string(),
-                address: self.client_addr.clone(),
-                peer_address: self.peer_addr.clone(),
-                status: "up".into(),
-                generation: id.generation,
-                positions: self.config.vnodes,
-                ring_share: 100.0,
-            }],
+            members: self
+                .membership
+                .view()
+                .into_iter()
+                .map(|m| MemberStatus {
+                    node_id: m.state.id.to_string(),
+                    address: m.state.client_addr.clone(),
+                    peer_address: m.state.peer_addr.clone(),
+                    status: m.status_str().into(),
+                    generation: m.state.generation,
+                    positions: m.state.tokens.len(),
+                    ring_share: shares.get(&m.state.id).copied().unwrap_or(0.0),
+                })
+                .collect(),
         }
     }
+
+    /// Asks the process to exit (after this node left the cluster).
+    pub(crate) fn request_exit(&self) {
+        self.exit.cancel();
+    }
+
+    /// Takes over this node's share of the data before it starts serving reads.
+    pub(crate) async fn bootstrap(self: &Arc<Self>) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    /// Reacts to a ring change after it has been logged.
+    pub(crate) fn after_ring_change(self: &Arc<Self>, _change: RingChange) {}
 
     /// Stops background loops and closes storage cleanly.
     pub(crate) async fn stop(&self) {

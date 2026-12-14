@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::config::{Config, WalSync};
 use crate::identity::Identity;
 use crate::node::{Node, NodeParts};
+use crate::transport::Transport;
 use crate::{api, http, logging, peer_api};
 
 /// State shared between the HTTP servers and the node, which only exists once storage has
@@ -52,6 +53,8 @@ pub struct StartOptions {
     pub before_recovery: Option<oneshot::Receiver<()>>,
     /// Wall clock for the HLC and tombstone ageing.
     pub clock: Option<Arc<dyn Clock>>,
+    /// Peer client to use (tests pre-configure simulated partitions on it).
+    pub transport: Option<Arc<Transport>>,
 }
 
 /// A configuration with its identity loaded: enough to set up logging before starting.
@@ -298,12 +301,15 @@ async fn startup(
         peer_addr,
         hlc,
         storage: Arc::new(storage),
+        exit: shared.exit.clone(),
+        transport: opts.transport.unwrap_or_else(|| Arc::new(Transport::new())),
     });
     if let Some(last) = previous_last_seen_ms {
         node.check_downtime(last);
     }
     let _ = shared.node.set(node.clone());
     node.start_background();
+    node.join().await?;
     shared.set_ready(true);
     tracing::info!("node is ready");
     Ok(())
