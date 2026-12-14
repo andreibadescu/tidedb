@@ -37,7 +37,9 @@ accepting reads and writes. When the node returns, the others catch it up automa
 | Conflicts | **Hybrid logical clocks** + last-write-wins; tombstones for deletes | [timestamps](docs/architecture.md#timestamps-and-last-write-wins) |
 | Self-healing | **Hinted handoff**, **read repair**, **Merkle-tree anti-entropy** that sends only differing buckets | [hints](docs/architecture.md#hinted-handoff), [repair](docs/architecture.md#anti-entropy-repair) |
 | Topology | New nodes **stream their data before serving reads**; **decommission** hands data over; dead nodes can be removed | [topology](docs/architecture.md#topology-changes) |
-| Operations | Config by flags or `TIDEKV_*` env vars, **JSON logs**, liveness/readiness probes, graceful drain on SIGTERM | [operations](docs/operations.md) |
+| Operations | Config by flags or `TIDEKV_*` env vars, **JSON logs**, liveness/readiness probes, graceful drain on SIGTERM, **Prometheus metrics** | [operations](docs/operations.md) |
+| Deployment | **Docker image** (non-root, read-only, scanned), **docker compose** stack with **Prometheus alerts and a Grafana dashboard**, **Helm chart** (StatefulSet, PDB, NetworkPolicy, probes) tested end-to-end on **kind**, safe scale-in | [deployment](docs/deployment.md) |
+| CI/CD | **GitHub Actions**: gates, Trivy scan, kind e2e, GHCR publishing with SBOM/provenance, nightly chaos; SHA-pinned actions | [CI/CD](docs/deployment.md#cicd) |
 | Testing | Unit tests, a **model-based property test** of the storage engine, multi-node cluster tests that crash, partition and restart nodes, a **chaos test** | [testing](docs/testing.md) |
 
 ## Quick start
@@ -53,6 +55,27 @@ tidekv get user:42
 tidekv cluster status
 scripts/cluster.sh down
 ```
+
+## Run it in containers
+
+```bash
+cd deploy/compose && docker compose up -d --build --wait
+tidekv cluster status                 # 3 nodes on 127.0.0.1:7070 / 7080 / 7090
+open http://127.0.0.1:3000            # Grafana: TideKV dashboard
+open http://127.0.0.1:9090/alerts     # Prometheus: alert rules
+docker compose down -v
+```
+
+On Kubernetes:
+
+```bash
+helm install tidekv deploy/helm/tidekv --set image.repository=<registry>/tidekv
+helm test tidekv
+scripts/k8s-e2e.sh                    # full end-to-end test on a local kind cluster
+```
+
+See [docs/deployment.md](docs/deployment.md) for the image, the chart, scaling, metrics, alert
+runbooks and the CI/CD pipeline.
 
 ## 5-minute demo: a node fails and the cluster heals itself
 
@@ -146,6 +169,7 @@ Errors are JSON, `{"error":{"code":"...","message":"..."}}`, with codes `invalid
 
 - [docs/architecture.md](docs/architecture.md): how it works and why, explained from first principles
 - [docs/operations.md](docs/operations.md): configuration reference, health checks, logs and runbooks (add, decommission and remove nodes, repair, cleanup)
+- [docs/deployment.md](docs/deployment.md): container image, docker compose, Helm/Kubernetes, metrics reference, alert runbooks, CI/CD
 - [docs/testing.md](docs/testing.md): test strategy, and which test covers which requirement
 - [docs/benchmarks.md](docs/benchmarks.md): measured throughput and latency
 - [openspec/](openspec/): the specification (requirements with scenarios) this was built from
@@ -158,8 +182,11 @@ crates/
   tidekv-storage/   LSM storage engine (WAL, memtable, SSTables, bloom filters, compaction)
   tidekv-node/      membership, ring, coordinator, hints, repair, topology, HTTP APIs, tidekv-server
   tidekv-cli/       the tidekv CLI and load benchmark
-scripts/            local cluster, dependency age check
-docs/               architecture, operations, testing, benchmarks
+deploy/             docker compose, Helm chart, Prometheus alert rules, Grafana dashboard
+scripts/            local cluster, verification, image/compose/monitoring checks, kind e2e, scale-down
+.github/workflows/  CI/CD pipeline
+Dockerfile          container image
+docs/               architecture, operations, deployment, testing, benchmarks
 openspec/           specs and change history
 ```
 
@@ -171,17 +198,16 @@ cargo test -p tidekv-node --test chaos -- --ignored   # chaos test: random crash
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 scripts/check-dep-age.sh                        # every dependency at least 7 days old
+scripts/check-image.sh                          # image: non-root, read-only, health, graceful stop, size
+scripts/check-compose.sh                        # compose stack + failure demo + alert
+scripts/k8s-e2e.sh                              # Helm chart on kind: failures, rolling restart, scaling
 ```
 
 ## Roadmap
 
-The database itself is complete. Planned next, as separate OpenSpec changes:
-
-- Docker image and docker-compose cluster
-- Kubernetes StatefulSet and Helm chart, tested on kind
-- CI/CD pipeline (lint, test, image build and scan, chaos test in CI)
-- Prometheus metrics and a Grafana dashboard
-- TLS and authentication
+- TLS between nodes and for clients, and authentication
+- A Kubernetes operator that automates decommissioning on scale-in
+- Multi-architecture release images
 
 ## License
 

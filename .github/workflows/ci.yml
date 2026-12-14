@@ -1,0 +1,198 @@
+# CI/CD for TideKV.
+#
+#   pull requests and pushes: quality gates, image build + vulnerability scan, Helm lint,
+#                             end-to-end test on kind
+#   pushes to main and v* tags: also publish the image to GitHub Container Registry
+#   nightly (and on demand): chaos test
+#
+# Every third-party action is pinned to a full commit SHA (the version is in the comment) and
+# was released at least 7 days before it was adopted. Jobs get read-only access by default.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      chaos_secs:
+        description: Chaos test duration in seconds
+        default: "120"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  KIND_VERSION: v0.33.0
+  KIND_NODE_IMAGE: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+  HELM_VERSION: v4.3.2
+  TRIVY_VERSION: v0.77.0
+
+jobs:
+  check:
+    name: Format, lint, test, dependency age
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the dependency-age check needs the date of the last Cargo.lock change
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Dependency age (published 7+ days before the last Cargo.lock change)
+        run: CUTOFF="$(git log -1 --format=%cs -- Cargo.lock)" scripts/check-dep-age.sh
+      - name: Dashboards and alerts use only exported metrics
+        run: cargo build --release --locked -p tidekv-node && scripts/check-monitoring.sh
+
+  helm:
+    name: Helm and monitoring lint
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Lint
+        run: helm lint --strict deploy/helm/tidekv
+      - name: Alert rules are valid
+        run: >-
+          docker run --rm -v "$PWD/deploy/prometheus:/rules:ro" --entrypoint promtool
+          prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+          check rules /rules/alerts.yml
+      - name: Render with every optional feature
+        run: |
+          helm template tidekv deploy/helm/tidekv \
+            --set serviceMonitor.enabled=true --set prometheusRule.enabled=true \
+            --set networkPolicy.enabled=true --set grafanaDashboard.enabled=true > rendered.yaml
+          for setting in "runAsNonRoot: true" "readOnlyRootFilesystem: true" \
+                         "allowPrivilegeEscalation: false" "type: RuntimeDefault" \
+                         "kind: ServiceMonitor" "kind: PrometheusRule" "kind: NetworkPolicy" "kind: PodDisruptionBudget"; do
+            grep -q "$setting" rendered.yaml || { echo "missing: $setting"; exit 1; }
+          done
+
+  image:
+    name: Image build, scan and publish
+    if: github.event_name != 'schedule'
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Image tags
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/tidekv
+          tags: |
+            type=sha
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - name: Build for scanning
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: tidekv:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Check image behaviour (non-root, read-only, health check, graceful stop, size)
+        run: scripts/check-image.sh tidekv:ci
+      - name: Scan for vulnerabilities (fail on fixable critical/high)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: tidekv:ci
+          version: ${{ env.TRIVY_VERSION }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Log in to GitHub Container Registry
+        if: github.event_name == 'push'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish
+        if: github.event_name == 'push'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: VERSION=${{ steps.meta.outputs.version }}
+          cache-from: type=gha
+          provenance: mode=max
+          sbom: true
+
+  e2e:
+    name: End-to-end on kind
+    if: github.event_name != 'schedule'
+    needs: [check, helm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: tidekv:e2e
+          cache-from: type=gha
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Create kind cluster
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          version: ${{ env.KIND_VERSION }}
+          node_image: ${{ env.KIND_NODE_IMAGE }}
+          cluster_name: tidekv-e2e
+      - name: End-to-end test
+        run: KIND_CLUSTER=tidekv-e2e scripts/k8s-e2e.sh --reuse-cluster --skip-build
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl -n tidekv-e2e get pods -o wide || true
+          kubectl -n tidekv-e2e describe pods || true
+          kubectl -n tidekv-e2e logs -l app.kubernetes.io/name=tidekv --tail=200 --prefix || true
+
+  chaos:
+    name: Chaos test
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Chaos test (the log prints the seed; rerun with CHAOS_SEED=<seed>)
+        env:
+          CHAOS_SECS: ${{ inputs.chaos_secs || '120' }}
+        run: cargo test --release --locked -p tidekv-node --test chaos -- --ignored --nocapture

@@ -33,6 +33,12 @@ LABEL org.opencontainers.image.title="TideKV" \
       org.opencontainers.image.description="A distributed, Dynamo-style key-value database written in Rust" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0"
+# Apply Debian security updates: the pinned base image is a snapshot, and the image scan in CI
+# fails on fixable critical/high vulnerabilities.
+RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
+ && apt-get clean \
+ && rm -rf /var/lib/apt/lists/*
 RUN groupadd --system --gid 10001 tidekv \
  && useradd --system --uid 10001 --gid 10001 --home-dir /var/lib/tidekv --no-create-home \
         --shell /usr/sbin/nologin tidekv \

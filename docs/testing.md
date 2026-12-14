@@ -166,3 +166,77 @@ Test names are `file::test`. Files are under `crates/<crate>/` (`src/...` = unit
 
 The configuration reference in `docs/operations.md` is checked against `tidekv-server --help`
 by `tidekv-node/tests/process.rs::configuration_reference_matches_the_binary`.
+
+## Deployment and observability scenarios
+
+These come from the `add-deployment-and-observability` change. Some are verified by scripts
+rather than `cargo test`, because they need Docker or Kubernetes. Every script was run on
+2026-12-14 and is part of CI (see `docs/deployment.md`).
+
+### metrics
+
+| Scenario | Verification |
+|---|---|
+| Scrape a running node | `tidekv-node/tests/metrics.rs::requests_are_counted_by_outcome_and_the_format_is_valid` (format check), plus `promtool check metrics` on a real scrape |
+| Scrape during startup | `tidekv-node/tests/metrics.rs::metrics_are_served_during_startup` |
+| Requests are counted by outcome | `tidekv-node/tests/metrics.rs::requests_are_counted_by_outcome_and_the_format_is_valid` |
+| Hints are visible while a replica is down | `tidekv-node/tests/metrics.rs::hints_and_down_peers_are_visible` |
+| A down peer is visible | `tidekv-node/tests/metrics.rs::hints_and_down_peers_are_visible` |
+| Flushes are counted | `tidekv-node/tests/metrics.rs::flushes_and_disk_size_are_visible` |
+
+### container-image
+
+| Scenario | Verification |
+|---|---|
+| Build from a clean checkout | `docker buildx build .` (CI `image` job) |
+| Non-root with a read-only root filesystem | `scripts/check-image.sh` step 2 |
+| Missing advertise address | `scripts/check-image.sh` step 1 |
+| Health status | `scripts/check-image.sh` step 2 |
+| Graceful stop keeps data | `scripts/check-image.sh` step 3 |
+| Image size | `scripts/check-image.sh` step 4 |
+
+### local-deployment
+
+| Scenario | Verification |
+|---|---|
+| Cluster forms | `scripts/check-compose.sh` |
+| Targets and dashboard | `scripts/check-compose.sh` |
+| Stop a node | `scripts/check-compose.sh` (failure demo) |
+
+### monitoring
+
+| Scenario | Verification |
+|---|---|
+| Queries reference real metrics | `scripts/check-monitoring.sh` |
+| Rules are valid | `promtool check rules` (CI `helm` job) |
+| Node down alert fires | `scripts/check-compose.sh` (waits for `TideKVNodeDown` to fire) |
+
+### kubernetes-deployment
+
+| Scenario | Verification |
+|---|---|
+| Install three replicas | `scripts/k8s-e2e.sh` (install + `helm test`) |
+| Deleted pod recovers | `scripts/k8s-e2e.sh` ("delete a pod while writing at quorum") |
+| Restart under load | `scripts/k8s-e2e.sh` ("rolling restart under load") |
+| Scale out and back in | `scripts/k8s-e2e.sh` (scale to 4, `scripts/k8s-scale-down.sh` to 3) |
+| Rendered security settings | CI `helm` job ("render with every optional feature") |
+| Optional operator resources | CI `helm` job ("render with every optional feature") |
+
+### ci-pipeline
+
+| Scenario | Verification |
+|---|---|
+| Lint failure blocks a pull request | CI `check` job runs clippy with `-D warnings` |
+| Image is scanned | CI `image` job (Trivy); the same scan run locally found 7 issues, fixed to 0 |
+| Chart tested on kind | CI `e2e` job runs `scripts/k8s-e2e.sh` |
+| Tag release | CI `image` job (`docker/metadata-action` semver tags, push on `v*`). Cannot be exercised without a GitHub remote |
+| Workflow lint | `actionlint` from its pinned image; every `uses:` is SHA-pinned |
+| Scheduled run | CI `chaos` job (cron) |
+
+### cli-client and cluster-membership (additions)
+
+| Scenario | Verification |
+|---|---|
+| Ready node (`tidekv health`) | `tidekv-cli/tests/cli.rs::health_reports_ready_or_fails` |
+| Node not reachable (`tidekv health`) | `tidekv-cli/tests/cli.rs::health_reports_ready_or_fails` |
+| Decommissioned node restarted | `tidekv-node/tests/topology.rs::a_decommissioned_node_that_restarts_stays_idle` |

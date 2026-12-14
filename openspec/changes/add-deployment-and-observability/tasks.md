@@ -6,7 +6,7 @@
 - [x] 1.2 Add `disk_bytes` to the storage engine stats; verify an engine unit test checks it grows after a flush
 - [x] 1.3 Record request, replica, hint, read-repair, repair, gossip and clock-drift metrics and serve `GET /metrics` (gauges for members, ring share, readiness, storage and pending hints computed at scrape time); verify an integration test covers the "requests are counted by outcome", "hints are visible", "a down peer is visible", "flushes are counted" and "scrape during startup" scenarios
 - [x] 1.4 Validate real `/metrics` output with `promtool check metrics` from the pinned Prometheus image; verify it reports no problems
-- [ ] 1.5 Document the metrics in `docs/deployment.md`; verify every documented metric name appears in a real scrape
+- [x] 1.5 Document the metrics in `docs/deployment.md`; verify every documented metric name appears in a real scrape
 
 ## 2. Decommissioned node and CLI health command
 
@@ -27,22 +27,22 @@
 
 ## 5. Helm chart
 
-- [ ] 5.1 Create the chart (`deploy/helm/tidekv`: StatefulSet, client Service, headless peer Service with `publishNotReadyAddresses`, PDB, optional NetworkPolicy, ServiceMonitor and PrometheusRule, NOTES, `helm test` pod) with documented values; verify `helm lint --strict` passes and rendering with all options enabled shows the hardened security context and optional resources
-- [ ] 5.2 Add `scripts/k8s-scale-down.sh` (decommission highest pods, wait for `left`, scale the StatefulSet); verify it during the end-to-end test
+- [x] 5.1 Create the chart (`deploy/helm/tidekv`: StatefulSet, client Service, headless peer Service with `publishNotReadyAddresses`, PDB, optional NetworkPolicy, ServiceMonitor and PrometheusRule, NOTES, `helm test` pod) with documented values; verify `helm lint --strict` passes and rendering with all options enabled shows the hardened security context and optional resources
+- [x] 5.2 Add `scripts/k8s-scale-down.sh` (decommission highest pods, wait for `left`, scale the StatefulSet); verify it during the end-to-end test
 
 ## 6. Kubernetes end-to-end test
 
-- [ ] 6.1 Add `scripts/k8s-e2e.sh` (kind cluster, image build and load, install, helm test, in-cluster client, pod deletion under writes, rolling restart under load, scale out and in, metrics scrape) and run it on kind; verify every step passes and record the results (including errors during the rolling restart) in `docs/deployment.md`
+- [x] 6.1 Add `scripts/k8s-e2e.sh` (kind cluster, image build and load, install, helm test, in-cluster client, pod deletion under writes, rolling restart under load, scale out and in, metrics scrape) and run it on kind; verify every step passes and record the results (including errors during the rolling restart) in `docs/deployment.md`
 
 ## 7. CI/CD pipeline
 
-- [ ] 7.1 Add `.github/workflows/ci.yml` (check, image with Trivy and GHCR publishing, helm, e2e on kind, nightly chaos; SHA-pinned actions; least-privilege permissions); verify actionlint (pinned Docker image) reports no errors and every `uses:` is SHA-pinned
-- [ ] 7.2 Run the Trivy scan locally on the built image (pinned Trivy image) with the pipeline's settings; verify the result and record it in `docs/deployment.md`
+- [x] 7.1 Add `.github/workflows/ci.yml` (check, image with Trivy and GHCR publishing, helm, e2e on kind, nightly chaos; SHA-pinned actions; least-privilege permissions); verify actionlint (pinned Docker image) reports no errors and every `uses:` is SHA-pinned
+- [x] 7.2 Run the Trivy scan locally on the built image (pinned Trivy image) with the pipeline's settings; verify the result and record it in `docs/deployment.md`
 
 ## 8. Documentation and wrap-up
 
-- [ ] 8.1 Write `docs/deployment.md` (image, compose, Kubernetes install/upgrade/scale/uninstall, metrics reference, alert runbooks, CI/CD) and update `README.md` and `AGENTS.md`; verify the documented commands match the files and were run in the steps above
-- [ ] 8.2 Run `scripts/verify.sh` and the full verification of this change; verify all pass and every new spec scenario maps to a test or a recorded verification step in `docs/testing.md`
+- [x] 8.1 Write `docs/deployment.md` (image, compose, Kubernetes install/upgrade/scale/uninstall, metrics reference, alert runbooks, CI/CD) and update `README.md` and `AGENTS.md`; verify the documented commands match the files and were run in the steps above
+- [x] 8.2 Run `scripts/verify.sh` and the full verification of this change; verify all pass and every new spec scenario maps to a test or a recorded verification step in `docs/testing.md`
 
 ## Workflow follow-up
 
