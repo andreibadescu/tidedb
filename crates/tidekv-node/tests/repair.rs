@@ -191,3 +191,25 @@ async fn startup_warns_when_down_longer_than_the_grace_period() {
     );
     c.shutdown().await;
 }
+
+#[tokio::test]
+async fn repair_never_pushes_keys_to_a_node_that_does_not_replicate_them() {
+    let c = TestCluster::start_with(3, rf2).await;
+    seed_identical(&c, &[0], 1_000);
+    // Compare the whole ring with node 1, although node 1 only replicates about two thirds of it.
+    let node0 = c.node(0);
+    let outcome = node0
+        .repair_range(tidekv_types::TokenRange::FULL, c.id(1))
+        .await
+        .unwrap();
+    assert!(outcome.pushed > 0);
+    for i in 0..1_000 {
+        let k = format!("key-{i}");
+        assert_eq!(
+            c.local_value(1, &k).is_some(),
+            c.replicas_of(&k).contains(&1),
+            "{k}"
+        );
+    }
+    c.shutdown().await;
+}

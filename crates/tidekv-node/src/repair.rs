@@ -188,6 +188,16 @@ impl Node {
             })
             .cloned()
             .collect();
+        // Never push a key to a node that does not replicate it: a source that only held a
+        // range before a membership change (and may have cleaned it up since) must not get it back.
+        let (current, future) = (
+            self.membership.current_ring(),
+            self.membership.future_ring(),
+        );
+        let owns = |r: &Record| {
+            let t = tidekv_storage::token(&r.key);
+            current.is_replica(peer, t) || future.is_replica(peer, t)
+        };
         let push: Vec<Record> = local
             .values()
             .filter(|ours| {
@@ -195,6 +205,7 @@ impl Node {
                     .get(&ours.key)
                     .is_none_or(|theirs| theirs.ts < ours.ts)
             })
+            .filter(|ours| owns(ours))
             .cloned()
             .collect();
         for r in &pull {

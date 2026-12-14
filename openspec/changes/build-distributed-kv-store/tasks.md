@@ -76,10 +76,10 @@
 
 ## 10. Topology changes
 
-- [ ] 10.1 Implement the `joining` state as pending owner (receives writes, not used for reads) and replace the bootstrap hook with streaming of future ranges from current replicas before gossiping `up`; verify the test "new node gets its data" (4th node holds every key it now replicates within 60 s) and that quorum reads return acknowledged writes throughout the join
-- [ ] 10.2 Implement decommission (`POST /v1/admin/decommission`: `leaving`, stream ranges to new owners, gossip `left`, exit 0); verify the "decommission a node" test with every key readable at `quorum` afterwards
-- [ ] 10.3 Implement removal of a dead member (`POST /v1/admin/remove/{node_id}`, refuse for `up` members with `400`, immediate repair of gained ranges); verify tests for "remove a live node" and "replace a dead node" (3 replicas per key after repair)
-- [ ] 10.4 Write the topology runbooks in `docs/operations.md` (add a node, decommission, remove a dead node, wait for repair before the next removal); verify each runbook step against the cluster test that covers it
+- [x] 10.1 Implement the `joining` state as pending owner (receives writes, not used for reads) and replace the bootstrap hook with streaming of future ranges from current replicas before gossiping `up`; verify the test "new node gets its data" (4th node holds every key it now replicates within 60 s) and that quorum reads return acknowledged writes throughout the join
+- [x] 10.2 Implement decommission (`POST /v1/admin/decommission`: `leaving`, stream ranges to new owners, gossip `left`, exit 0); verify the "decommission a node" test with every key readable at `quorum` afterwards
+- [x] 10.3 Implement removal of a dead member (`POST /v1/admin/remove/{node_id}`, refuse for `up` members with `400`, immediate repair of gained ranges); verify tests for "remove a live node" and "replace a dead node" (3 replicas per key after repair)
+- [x] 10.4 Write the topology runbooks in `docs/operations.md` (add a node, decommission, remove a dead node, wait for repair before the next removal); verify each runbook step against the cluster test that covers it
 
 ## 11. Command-line client
 

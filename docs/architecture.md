@@ -506,7 +506,9 @@ moves the whole dataset every time, even when everything already matches.
 4. Otherwise B sends back its 1,024 bucket fingerprints (8 KiB). A finds the buckets that
    differ and fetches only the records in those buckets.
 5. For every key in those buckets, each side keeps the version with the higher timestamp.
-   A pulls what it lacks and pushes what B lacks.
+   A pulls what it lacks and pushes what B lacks. A never pushes a key that B does not
+   replicate. Otherwise a node that just handed over a range, and cleaned it up, would get
+   the range back. A test caught exactly this.
 
 Measured by `one_differing_key_is_repaired_with_a_tiny_transfer`: two replicas with 10,000
 keys, each with one key newer than the other. Repair compared 142 ranges, found 140 in sync,
@@ -536,3 +538,49 @@ handed over. `POST /v1/admin/cleanup` runs a full compaction that drops every re
 this node no longer replicates. Cassandra has the same `nodetool cleanup`.
 
 Code: `crates/tidekv-node/src/repair.rs`.
+
+## Topology changes
+
+Adding and removing nodes is where distributed databases most often lose data. TideKV
+handles three cases.
+
+**Joining (scaling out).** A new node must not answer reads before it has data. Otherwise a
+quorum read could combine the empty new node with one replica that missed a write, and return
+nothing for a key that exists.
+
+1. The new node enters as `joining` and announces this to every node directly.
+2. From then on, coordinators send it a copy of every write for its future ranges. It is a
+   **pending owner**: the copy does not count towards the consistency level, and reads do not
+   use the node yet.
+3. It **streams** its future ranges from every current replica of them, using the repair
+   exchange, so the newest version of every key wins.
+4. It becomes `up`, and only then reports ready. A final repair pass catches any write that
+   was in flight during the switch.
+
+The join test checks every step:
+
+- One replica misses 1,000 writes.
+- A fourth node joins while a reader keeps doing quorum reads and a writer keeps writing.
+- The new node holds all of its keys the moment it reports ready.
+- Every quorum read during the join is correct.
+
+With streaming disabled, the test fails: 788 keys are missing.
+
+**Decommissioning (scaling in).** `POST /v1/admin/decommission` on the node that should
+leave:
+
+1. The node becomes `leaving` and announces it. Writes now also go to the nodes that will take
+   over its ranges.
+2. It pushes each of its ranges to the node that takes it over.
+3. It becomes `left`, announces it, and exits.
+
+If any range cannot be handed over, the node returns to `up` and reports the error. It never
+leaves data behind.
+
+**Removing a dead node.** If a machine is gone for good,
+`POST /v1/admin/remove/<node-id>` on any live node marks it `left` on its behalf. The nodes
+that take over its ranges pull them from the remaining replicas, which restores the
+replication factor. Removing a node that is still up is refused: decommission it instead, so
+its data is handed over properly.
+
+Code: `crates/tidekv-node/src/topology.rs`.

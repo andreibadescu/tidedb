@@ -19,6 +19,7 @@ pub mod protocol;
 pub mod repair;
 pub mod ring;
 pub mod runtime;
+mod topology;
 pub mod transport;
 
 pub use config::Config;

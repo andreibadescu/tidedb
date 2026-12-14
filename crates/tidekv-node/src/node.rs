@@ -224,11 +224,6 @@ impl Node {
         self.exit.cancel();
     }
 
-    /// Takes over this node's share of the data before it starts serving reads.
-    pub(crate) async fn bootstrap(self: &Arc<Self>) -> anyhow::Result<()> {
-        Ok(())
-    }
-
     /// Reacts to a ring change: fetch the data of any range this node just gained.
     pub(crate) fn after_ring_change(self: &Arc<Self>, change: RingChange) {
         if !change.new.contains(self.id) {

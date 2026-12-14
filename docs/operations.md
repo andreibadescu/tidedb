@@ -166,3 +166,57 @@ the deleted keys would reappear.
 
 To stay safe, repair every node at least once per grace period. The default 10-minute repair
 interval is far inside the 10-day default.
+
+## Runbook: add a node
+
+1. Start the new node with the same `--cluster-name`, `--replication-factor` and `--vnodes`,
+   and `--seeds` pointing at one or more existing nodes:
+
+   ```bash
+   tidekv-server --data-dir /var/lib/tidekv --listen 0.0.0.0:7070 --peer-listen 0.0.0.0:7071 \
+     --advertise 10.0.0.14:7071 --seeds 10.0.0.11:7071,10.0.0.12:7071
+   ```
+
+2. Wait until `GET /health/ready` on the new node returns `200`. It only becomes ready after
+   it has streamed its share of the data.
+3. Check `GET /v1/cluster` on any node: the new member is `up` and the ring shares rebalanced.
+4. Run cleanup on each of the old nodes, one at a time, to free the space they no longer need.
+
+Add nodes one at a time. Wait for each to become ready before starting the next.
+
+## Runbook: decommission a node (planned removal)
+
+1. Make sure the cluster keeps at least `--replication-factor` nodes after the removal, and
+   that all other nodes are `up`.
+2. Send the request to the node that should leave:
+
+   ```bash
+   curl -X POST http://<leaving-node>:7070/v1/admin/decommission
+   # {"operation":"decommission","status":"completed","detail":"1234 records handed over; ..."}
+   ```
+
+3. The node hands its data over, marks itself `left` and exits with code 0.
+4. Check `GET /v1/cluster` on another node: the member shows `left`.
+5. If the response is an error, nothing was lost. The node stays `up`. Fix the cause
+   (usually a down peer) and try again.
+
+## Runbook: remove a dead node
+
+Use this only when a node is gone for good (dead disk, deleted VM). For a node that will come
+back, do nothing: hints and repair catch it up.
+
+1. Confirm it is `down` on every live node (`GET /v1/cluster`).
+2. On any live node:
+
+   ```bash
+   curl -X POST http://<live-node>:7070/v1/admin/remove/<dead-node-id>
+   ```
+
+3. The nodes that take over its ranges pull them from the remaining replicas.
+4. **Wait for that repair to finish before removing another node.** Until it does, some keys
+   have one copy fewer than usual. Run `POST /v1/admin/repair` on each node and check that
+   `errors` is `0`.
+5. To replace the machine, start a fresh node (empty data directory) as in *Add a node*.
+
+A removed node can never rejoin with its old identity. If it comes back, seeds refuse it
+and it exits. Wipe its data directory to bring it back as a new node.

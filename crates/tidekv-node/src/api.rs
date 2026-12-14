@@ -23,6 +23,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/v1/cluster", get(cluster_status))
         .route("/v1/admin/repair", post(admin_repair))
         .route("/v1/admin/cleanup", post(admin_cleanup))
+        .route("/v1/admin/decommission", post(admin_decommission))
+        .route("/v1/admin/remove/{node_id}", post(admin_remove))
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
         .fallback(fallback)
@@ -198,6 +200,22 @@ async fn admin_repair(State(shared): State<Arc<Shared>>) -> Result<Response, Api
 async fn admin_cleanup(State(shared): State<Arc<Shared>>) -> Result<Response, ApiError> {
     let node = node(&shared)?;
     Ok(json(StatusCode::ACCEPTED, &node.cleanup().await?))
+}
+
+async fn admin_decommission(State(shared): State<Arc<Shared>>) -> Result<Response, ApiError> {
+    let node = node(&shared)?;
+    Ok(json(StatusCode::ACCEPTED, &node.decommission().await?))
+}
+
+async fn admin_remove(
+    State(shared): State<Arc<Shared>>,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<Response, ApiError> {
+    let Path(id) = path.map_err(|e| RequestError::Invalid(e.body_text()))?;
+    let id = uuid::Uuid::parse_str(&id)
+        .map_err(|_| RequestError::Invalid(format!("{id:?} is not a node ID")))?;
+    let node = node(&shared)?;
+    Ok(json(StatusCode::ACCEPTED, &node.remove_member(id).await?))
 }
 
 #[derive(Serialize)]
