@@ -6,10 +6,12 @@ context: |
   explained in plain words (what the concept is, why it is needed, the trade-off), so the
   owner can explain it in an interview.
   Target: Rust stable (1.100+), Cargo workspace, runs on macOS and Linux.
-  Build the database itself first. Packaging and operations (Docker, Kubernetes/Helm, CI/CD,
-  Prometheus metrics, Grafana) are planned as later, separate changes; keep the code ready
-  for them (config via flags and env vars, health endpoints, structured logs) but do not build them yet.
-  New dependencies must be versions published at least 7 days ago; pin them in Cargo.toml.
+  The database itself is complete (see openspec/specs/). The current phase adds packaging and
+  operations (container image, docker compose, Kubernetes/Helm tested on kind, CI/CD, Prometheus
+  metrics, Grafana, alerts) to showcase DevOps skills. Everything must be runnable and verified
+  locally (Docker, kind, helm), because CI cannot be run from this machine.
+  Pin container images by digest and GitHub Actions by commit SHA.
+  New dependencies, images and actions must be versions published at least 7 days ago; pin them.
 
 # Project context (optional)
 # Add only constraints that should guide OpenSpec artifacts and workflows.

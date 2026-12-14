@@ -1,0 +1,49 @@
+# Spec Delta
+
+## Purpose
+
+Packages TideKV for Kubernetes as a Helm chart that forms a cluster automatically, survives pod failures and voluntary disruptions, upgrades with rolling restarts, scales in both directions safely and follows security best practices.
+
+## ADDED Requirements
+
+### Requirement: Cluster forms on install
+Installing the chart SHALL create a StatefulSet with a stable network identity and a persistent volume per pod. A headless peer Service SHALL publish addresses of pods that are not ready yet, so that seeds resolve during startup, and a ClusterIP Service SHALL serve clients. Each pod SHALL advertise its stable DNS name, and pod 0 SHALL be the seed. `helm install --wait` SHALL return once every pod is ready and the cluster has formed.
+
+#### Scenario: Install three replicas
+- **WHEN** the chart is installed with `replicaCount=3` on a kind cluster
+- **THEN** three pods become ready, every node lists three members as `up`, and `helm test` passes
+
+### Requirement: Probes and graceful termination
+Pods SHALL use `/health/live` for startup and liveness probes and `/health/ready` for readiness. A pre-stop delay SHALL let the endpoint removal propagate before the node shuts down. The termination grace period SHALL cover the delay and the drain timeout.
+
+#### Scenario: Deleted pod recovers
+- **WHEN** one pod is deleted while clients write at `quorum`
+- **THEN** writes keep succeeding, the pod is recreated with the same identity and volume, becomes ready, and holds the writes it missed
+
+### Requirement: Rolling restarts without data loss
+A rolling restart (`kubectl rollout restart`) SHALL replace one pod at a time, waiting for each to be ready. A PodDisruptionBudget SHALL allow at most one pod to be unavailable at a time.
+
+#### Scenario: Restart under load
+- **WHEN** a rolling restart runs while a client writes and reads at `quorum`
+- **THEN** the rollout completes, every acknowledged write is readable afterwards, and the error rate during the rollout is reported
+
+### Requirement: Scaling
+Scaling out SHALL add nodes that stream their data before becoming ready. Scaling in SHALL be done with the provided script, which decommissions the highest-numbered pods before reducing the replica count. A decommissioned pod that restarts before it is removed SHALL stay alive but not ready.
+
+#### Scenario: Scale out and back in
+- **WHEN** a three-replica release is scaled to four and then back to three with the scale-down script
+- **THEN** four members are `up` after scaling out; after scaling in, three are `up`, the removed node is `left`, and all data stays readable at `quorum`
+
+### Requirement: Secure by default
+Pods SHALL run as a non-root user with a read-only root filesystem, no privilege escalation, all capabilities dropped and the `RuntimeDefault` seccomp profile. An optional NetworkPolicy SHALL allow the peer port only from TideKV pods.
+
+#### Scenario: Rendered security settings
+- **WHEN** the chart is rendered with default values
+- **THEN** the pod spec sets `runAsNonRoot`, `readOnlyRootFilesystem`, `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]` and `seccompProfile: RuntimeDefault`
+
+### Requirement: Monitoring integration
+Pods SHALL carry Prometheus scrape annotations. The chart SHALL optionally create a ServiceMonitor and a PrometheusRule with the TideKV alert rules, for clusters running the Prometheus Operator.
+
+#### Scenario: Optional operator resources
+- **WHEN** the chart is rendered with `serviceMonitor.enabled=true` and `prometheusRule.enabled=true`
+- **THEN** the output contains a ServiceMonitor for the client port and a PrometheusRule containing the TideKV alerts

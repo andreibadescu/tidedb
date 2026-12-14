@@ -1,0 +1,68 @@
+# cluster-membership Specification
+
+## Purpose
+
+Lets nodes form a cluster without a central coordinator. Each node finds its peers, shares what it knows about them and decides for itself which peers are up or down.
+
+## Requirements
+
+### Requirement: Stable node identity
+Each node SHALL have a unique node ID and an advertised address. The ID SHALL be stored in the data directory on first start and reused after restart. A node SHALL refuse to start if its data directory belongs to a different cluster name.
+
+#### Scenario: Restart keeps identity
+- **WHEN** a node is stopped and started again with the same data directory
+- **THEN** it rejoins with the same node ID and the same ring positions
+
+#### Scenario: Wrong cluster
+- **WHEN** a node is started with a cluster name that differs from the one stored in its data directory
+- **THEN** it exits with an error that names both cluster names
+
+### Requirement: Join through seed nodes
+A node SHALL join a cluster by contacting one or more configured seed addresses. A node with no reachable seeds SHALL start as a single-node cluster when it is its own seed, and SHALL keep retrying the seeds otherwise.
+
+#### Scenario: Three nodes form a cluster
+- **WHEN** node A starts as its own seed, and nodes B and C start with A as their seed
+- **THEN** within 10 seconds every node lists A, B and C as members with status `up`
+
+#### Scenario: Seed temporarily unavailable
+- **WHEN** a node starts while its only seed is unreachable, and the seed comes up later
+- **THEN** the node joins the cluster once the seed is reachable
+
+### Requirement: Gossip spreads membership state
+Each node SHALL send its membership view to at least one random live peer about once a second. Views SHALL be merged so that the most recent information about each member wins. A node SHALL NOT need to talk to every peer directly to learn about it.
+
+#### Scenario: Indirect discovery
+- **WHEN** node C joins through seed B, and node A knows only B
+- **THEN** node A learns about C through gossip without contacting C first
+
+### Requirement: Failure detection
+A node SHALL mark a peer `down` when it has received no new heartbeat from that peer for a configurable timeout (default 5 seconds). It SHALL mark the peer `up` again when a newer heartbeat arrives. A `down` member SHALL keep its ring positions.
+
+#### Scenario: Peer crashes
+- **WHEN** node C is killed in a three-node cluster
+- **THEN** within 10 seconds nodes A and B report C as `down`, and the ring still lists C's positions
+
+#### Scenario: Peer recovers
+- **WHEN** a `down` node is restarted
+- **THEN** within 10 seconds the other nodes report it as `up`
+
+### Requirement: Restart with a new address
+A node that restarts with a new advertised address SHALL keep its ID. Peers SHALL use the new address once the node has gossiped it.
+
+#### Scenario: Address change
+- **WHEN** a node restarts with the same data directory and a different port
+- **THEN** the other nodes send requests for its keys to the new address
+
+### Requirement: Planned leave
+An operator SHALL be able to remove a node from the cluster on purpose. The leaving node SHALL first hand its data to the nodes that take over its key ranges. It SHALL then be marked `left` and its ring positions removed. A `left` node SHALL NOT be re-added by stale gossip.
+
+#### Scenario: Decommission a node
+- **WHEN** an operator decommissions node D in a four-node cluster with replication factor 3
+- **THEN** D's data is copied to the new owners, D is marked `left` on all nodes, and every key stays readable at `quorum`
+
+### Requirement: Removing a dead node
+An operator SHALL be able to remove a member that is permanently `down` and will not return. The remaining replicas SHALL then restore the replication factor through repair.
+
+#### Scenario: Replace a dead node
+- **WHEN** an operator removes a `down` node from a four-node cluster
+- **THEN** the node is marked `left` on all live nodes and its ranges are reassigned, and after repair each key has 3 replicas again
