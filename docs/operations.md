@@ -120,3 +120,49 @@ On `SIGTERM` or `SIGINT` (Ctrl-C) the node:
 
 Acknowledged writes are durable even without a clean shutdown (`kill -9`, power loss with
 `--wal-sync always`). The write-ahead log is replayed on the next start.
+
+## Maintenance
+
+### Repair
+
+Repair runs on its own every `--repair-interval-secs`. To run one now on a node (for example
+after an outage):
+
+```bash
+curl -X POST http://127.0.0.1:7070/v1/admin/repair
+# {"ranges_compared":142,"ranges_in_sync":140,"records_transferred":2,"errors":0}
+```
+
+`errors` counts (range, peer) pairs that could not be compared, usually because the peer is
+down. Run repair again once it is back.
+
+### Cleanup
+
+After adding nodes, free the disk space the existing nodes no longer need. Run cleanup on
+each old node, one at a time:
+
+```bash
+curl -X POST http://127.0.0.1:7070/v1/admin/cleanup
+# {"records_removed":1234}
+```
+
+## Runbook: a node was down longer than the grace period
+
+**Symptom:** at startup the node logs `... was down for Ns, longer than the tombstone grace
+period ...`.
+
+**Why it matters:** while it was away, other replicas may have purged tombstones for keys
+that were deleted. This node may still hold the old values. Repair would copy them back and
+the deleted keys would reappear.
+
+**Fix:** rejoin the node as a brand-new node.
+
+1. Stop the node.
+2. On a live node, remove the old member: `curl -X POST http://<live-node>:7070/v1/admin/remove/<old-node-id>`
+   (see *Remove a dead node* below).
+3. Delete the node's data directory (`rm -rf <data-dir>`). This gives it a new node ID.
+4. Start it again with the same seeds. It joins as a new node and streams its data from the
+   other replicas.
+
+To stay safe, repair every node at least once per grace period. The default 10-minute repair
+interval is far inside the 10-day default.

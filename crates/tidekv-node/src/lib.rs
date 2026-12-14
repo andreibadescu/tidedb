@@ -16,6 +16,7 @@ pub mod membership;
 pub mod node;
 pub mod peer_api;
 pub mod protocol;
+pub mod repair;
 pub mod ring;
 pub mod runtime;
 pub mod transport;

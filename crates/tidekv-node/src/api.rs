@@ -8,7 +8,7 @@ use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 use tidekv_types::api::{ErrorDetail, ErrorResponse, TIMESTAMP_HEADER, WriteResponse};
 use tidekv_types::{Consistency, MAX_VALUE_LEN};
@@ -21,6 +21,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
     Router::new()
         .route("/v1/kv/{key}", get(get_kv).put(put_kv).delete(delete_kv))
         .route("/v1/cluster", get(cluster_status))
+        .route("/v1/admin/repair", post(admin_repair))
+        .route("/v1/admin/cleanup", post(admin_cleanup))
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
         .fallback(fallback)
@@ -186,6 +188,16 @@ async fn delete_kv(
 async fn cluster_status(State(shared): State<Arc<Shared>>) -> Result<Response, ApiError> {
     let node = node(&shared)?;
     Ok(json(StatusCode::OK, &node.cluster_status()))
+}
+
+async fn admin_repair(State(shared): State<Arc<Shared>>) -> Result<Response, ApiError> {
+    let node = node(&shared)?;
+    Ok(json(StatusCode::ACCEPTED, &node.repair(false).await))
+}
+
+async fn admin_cleanup(State(shared): State<Arc<Shared>>) -> Result<Response, ApiError> {
+    let node = node(&shared)?;
+    Ok(json(StatusCode::ACCEPTED, &node.cleanup().await?))
 }
 
 #[derive(Serialize)]

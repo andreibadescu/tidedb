@@ -39,6 +39,8 @@ pub struct Node {
     pub membership: Arc<Membership>,
     pub transport: Arc<Transport>,
     pub hints: HintStore,
+    /// Serializes repair, cleanup and data transfers.
+    pub(crate) repair_lock: tokio::sync::Mutex<()>,
     identity: Mutex<Identity>,
     exit: CancellationToken,
     /// Cancelled when the node stops; background loops watch it.
@@ -90,6 +92,7 @@ impl Node {
         Ok(Arc::new(Node {
             membership: Arc::new(membership),
             hints,
+            repair_lock: tokio::sync::Mutex::new(()),
             transport: parts.transport,
             exit: parts.exit,
             id: parts.identity.node_id,
@@ -142,6 +145,7 @@ impl Node {
     }
 
     pub(crate) fn start_background(self: &Arc<Self>) {
+        self.start_repair_loop();
         self.spawn_loop("hints", |node| async move {
             loop {
                 tokio::time::sleep(node.config.hint_interval()).await;
@@ -225,8 +229,20 @@ impl Node {
         Ok(())
     }
 
-    /// Reacts to a ring change after it has been logged.
-    pub(crate) fn after_ring_change(self: &Arc<Self>, _change: RingChange) {}
+    /// Reacts to a ring change: fetch the data of any range this node just gained.
+    pub(crate) fn after_ring_change(self: &Arc<Self>, change: RingChange) {
+        if !change.new.contains(self.id) {
+            return;
+        }
+        let arcs = crate::ring::Ring::gained_arcs(&change.old, &change.new, self.id);
+        if arcs.iter().all(|(_, sources)| sources.is_empty()) {
+            return;
+        }
+        let node = self.clone();
+        self.spawn_loop("repair-gained", |_| async move {
+            node.repair_gained(arcs).await;
+        });
+    }
 
     /// Stops background loops and closes storage cleanly.
     pub(crate) async fn stop(&self) {

@@ -23,6 +23,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route(JOIN, post(join))
         .route(WRITE, post(replica_write))
         .route(READ, post(replica_read))
+        .route(MERKLE, post(merkle))
+        .route(FETCH, post(fetch))
         .layer(DefaultBodyLimit::max(256 * 1024 * 1024))
         .with_state(shared)
 }
@@ -83,6 +85,20 @@ async fn replica_write(State(shared): State<Arc<Shared>>, body: Bytes) -> Respon
 async fn replica_read(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
     handle(&shared, body, |node, req: ReplicaRead| async move {
         node.handle_replica_read(req).await
+    })
+    .await
+}
+
+async fn merkle(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
+    handle(&shared, body, |node, req: MerkleRequest| async move {
+        node.handle_merkle(req).await
+    })
+    .await
+}
+
+async fn fetch(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
+    handle(&shared, body, |node, req: FetchRequest| async move {
+        node.handle_fetch(req).await
     })
     .await
 }

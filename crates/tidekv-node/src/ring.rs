@@ -132,6 +132,15 @@ impl Ring {
 
     /// Ranges `node` replicates in `new` but did not replicate in `old`.
     pub fn gained_ranges(old: &Ring, new: &Ring, node: Uuid) -> Vec<TokenRange> {
+        Self::gained_arcs(old, new, node)
+            .into_iter()
+            .map(|(r, _)| r)
+            .collect()
+    }
+
+    /// Like [`Ring::gained_ranges`], with the nodes that can supply each range's data: every
+    /// other replica of it in either ring.
+    pub fn gained_arcs(old: &Ring, new: &Ring, node: Uuid) -> Vec<(TokenRange, Vec<Uuid>)> {
         let mut boundaries: Vec<u64> = old
             .tokens
             .iter()
@@ -141,12 +150,22 @@ impl Ring {
         boundaries.sort_unstable();
         boundaries.dedup();
         merge_arcs(&boundaries, |t| {
-            let gained = new.replicas(t).contains(&node) && !old.replicas(t).contains(&node);
-            if gained { vec![node] } else { vec![] }
+            let now = new.replicas(t);
+            if !now.contains(&node) || old.replicas(t).contains(&node) {
+                return None;
+            }
+            let mut sources: Vec<Uuid> = old
+                .replicas(t)
+                .into_iter()
+                .chain(now)
+                .filter(|n| *n != node)
+                .collect();
+            sources.sort();
+            sources.dedup();
+            Some(sources)
         })
         .into_iter()
-        .filter(|(_, owners)| !owners.is_empty())
-        .map(|(r, _)| r)
+        .filter_map(|(r, sources)| sources.map(|s| (r, s)))
         .collect()
     }
 

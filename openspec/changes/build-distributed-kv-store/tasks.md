@@ -68,11 +68,11 @@
 
 ## 9. Anti-entropy repair and cleanup
 
-- [ ] 9.1 Implement leaf-hash computation over a token range (1,024 leaves, XOR of record digests, root hash) using `scan_range`; verify unit tests that identical data gives identical hashes and one changed key changes exactly one leaf
-- [ ] 9.2 Implement the repair exchange (compare roots, fetch leaf hashes, exchange records for differing leaves, apply highest timestamp on both sides) with transfer counters; verify tests for "identical replicas" (zero records transferred) and "one key differs" (under 1% of 10,000 records transferred)
-- [ ] 9.3 Implement the periodic repair scheduler (primary ranges only, one range at a time, pause between ranges, `interval = 0` disables) and `POST /v1/admin/repair` returning ranges compared and records transferred; verify tests for "lost hint is repaired", "manual repair" and "delete reaches a lagging replica"
-- [ ] 9.4 Implement cleanup (`POST /v1/admin/cleanup`) as a filtered full compaction that drops records outside the node's replica ranges; verify a cluster test where every key is still readable at `quorum` after cleanup on each node
-- [ ] 9.5 Add the startup warning when a node's last-seen time is older than `gc_grace`, write the anti-entropy section of `docs/architecture.md` and the "node was down longer than gc_grace: wipe and rejoin" runbook in `docs/operations.md`; verify a test for the warning
+- [x] 9.1 Implement leaf-hash computation over a token range (1,024 leaves, XOR of record digests, root hash) using `scan_range`; verify unit tests that identical data gives identical hashes and one changed key changes exactly one leaf
+- [x] 9.2 Implement the repair exchange (compare roots, fetch leaf hashes, exchange records for differing leaves, apply highest timestamp on both sides) with transfer counters; verify tests for "identical replicas" (zero records transferred) and "one key differs" (under 1% of 10,000 records transferred)
+- [x] 9.3 Implement the periodic repair scheduler (primary ranges only, one range at a time, pause between ranges, `interval = 0` disables) and `POST /v1/admin/repair` returning ranges compared and records transferred; verify tests for "lost hint is repaired", "manual repair" and "delete reaches a lagging replica"
+- [x] 9.4 Implement cleanup (`POST /v1/admin/cleanup`) as a filtered full compaction that drops records outside the node's replica ranges; verify a cluster test where every key is still readable at `quorum` after cleanup on each node
+- [x] 9.5 Add the startup warning when a node's last-seen time is older than `gc_grace`, write the anti-entropy section of `docs/architecture.md` and the "node was down longer than gc_grace: wipe and rejoin" runbook in `docs/operations.md`; verify a test for the warning
 
 ## 10. Topology changes
 

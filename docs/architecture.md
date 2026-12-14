@@ -482,3 +482,57 @@ during a delete gets the tombstone when it returns. It does not hand the old val
 test `delete_while_a_replica_is_down_stays_deleted` checks this.
 
 Code: `crates/tidekv-node/src/hints.rs` and the delivery loop in `coordinator.rs`.
+
+## Anti-entropy repair
+
+**The problem.** Hints and read repair fix most gaps, but not all: a hint can expire or be
+dropped, a coordinator's disk can die, and keys that nobody reads never get read-repaired.
+Something must regularly check that replicas really hold the same data. The name means
+"working against disorder".
+
+**The naive way** is for replica A to send all its keys to replica B for comparison. That
+moves the whole dataset every time, even when everything already matches.
+
+**Fingerprints and Merkle trees.** TideKV compares compact fingerprints instead:
+
+1. Each side splits the range into **1,024 buckets** by token. For each bucket it computes a
+   fingerprint: the XOR of a hash of every record in it (key + timestamp + tombstone flag).
+   XOR does not care about order, so one sequential scan of the range is enough. Ranges are
+   cheap to scan because SSTables are sorted by token.
+2. A **Merkle tree** is built over the 1,024 fingerprints. Pairs of hashes are hashed
+   together, level by level, until one **root hash** is left.
+3. A sends its root to B. **Equal roots mean the replicas match**, and the exchange ends: 8
+   bytes sent.
+4. Otherwise B sends back its 1,024 bucket fingerprints (8 KiB). A finds the buckets that
+   differ and fetches only the records in those buckets.
+5. For every key in those buckets, each side keeps the version with the higher timestamp.
+   A pulls what it lacks and pushes what B lacks.
+
+Measured by `one_differing_key_is_repaired_with_a_tiny_transfer`: two replicas with 10,000
+keys, each with one key newer than the other. Repair compared 142 ranges, found 140 in sync,
+and moved **2 records**: exactly the two that differed.
+
+**When repair runs:**
+
+| Trigger | What is repaired |
+|---|---|
+| Every `--repair-interval-secs` (10 min; `0` disables) | ranges where this node is the **primary**, against the other replicas, so each range is repaired once per cycle, not N times |
+| `POST /v1/admin/repair` (or `tidekv cluster repair`) | every range this node replicates; returns ranges compared, in sync, records moved, errors |
+| Membership change | ranges this node just **gained**, pulled at once from the other replicas |
+
+Repair handles one range at a time with a short pause between ranges (`--repair-pause-ms`), so
+it does not starve client traffic.
+
+**Tombstones and the grace period.** Repair copies tombstones like any other record, so a
+replica that missed a delete gets it on the next repair. This is why tombstones are kept for
+the grace period (`--gc-grace-secs`, 10 days): every replica must be repaired at least once
+in that window. A node that was down for longer may still hold values whose tombstones have
+already been purged elsewhere. If it rejoined as is, repair would copy those deleted values
+back to the other replicas. The node logs a warning at startup in that case. The fix is in
+the runbook: wipe the node and rejoin it.
+
+**Cleanup.** After a node joins, the existing nodes still hold copies of the ranges they
+handed over. `POST /v1/admin/cleanup` runs a full compaction that drops every record whose key
+this node no longer replicates. Cassandra has the same `nodetool cleanup`.
+
+Code: `crates/tidekv-node/src/repair.rs`.
