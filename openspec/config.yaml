@@ -6,10 +6,10 @@ context: |
   explained in plain words (what the concept is, why it is needed, the trade-off), so the
   owner can explain it in an interview.
   Target: Rust stable (1.100+), Cargo workspace, runs on macOS and Linux.
-  The database itself is complete (see openspec/specs/). The current phase adds packaging and
-  operations (container image, docker compose, Kubernetes/Helm tested on kind, CI/CD, Prometheus
-  metrics, Grafana, alerts) to showcase DevOps skills. Everything must be runnable and verified
-  locally (Docker, kind, helm), because CI cannot be run from this machine.
+  The database and its packaging and operations (container image, docker compose, Helm chart
+  tested on kind, CI/CD, Prometheus metrics, Grafana, alerts) are complete; see openspec/specs/.
+  Every change must stay runnable and verifiable locally (Docker, kind, helm), because CI cannot
+  be run from this machine.
   Pin container images by digest and GitHub Actions by commit SHA.
   New dependencies, images and actions must be versions published at least 7 days ago; pin them.
 

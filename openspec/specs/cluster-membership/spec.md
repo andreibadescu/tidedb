@@ -66,3 +66,10 @@ An operator SHALL be able to remove a member that is permanently `down` and will
 #### Scenario: Replace a dead node
 - **WHEN** an operator removes a `down` node from a four-node cluster
 - **THEN** the node is marked `left` on all live nodes and its ranges are reassigned, and after repair each key has 3 replicas again
+
+### Requirement: Decommissioned node stays idle
+A decommissioned node that is started again with the same data directory SHALL NOT try to rejoin the cluster. It SHALL keep running with `/health/live` returning `200` and `/health/ready` returning `503`, and log that it was decommissioned. This prevents a crash loop under supervisors that restart it, such as Kubernetes before the pod is removed.
+
+#### Scenario: Decommissioned node restarted
+- **WHEN** a decommissioned node is started again with the same data directory
+- **THEN** it does not rejoin, `/health/live` returns `200`, `/health/ready` returns `503`, and the other nodes still see it as `left`

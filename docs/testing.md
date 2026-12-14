@@ -1,7 +1,7 @@
 # Testing
 
 TideKV is tested at four levels. Every requirement scenario in the specification
-(`openspec/changes/build-distributed-kv-store/specs/`) has at least one automated test, mapped
+(`openspec/specs/`; change history in `openspec/changes/archive/`) has at least one automated test, mapped
 below.
 
 ## Levels
@@ -169,7 +169,7 @@ by `tidekv-node/tests/process.rs::configuration_reference_matches_the_binary`.
 
 ## Deployment and observability scenarios
 
-These come from the `add-deployment-and-observability` change. Some are verified by scripts
+These come from the `add-deployment-and-observability` change (archived). Some are verified by scripts
 rather than `cargo test`, because they need Docker or Kubernetes. Every script was run on
 2026-12-14 and is part of CI (see `docs/deployment.md`).
 
