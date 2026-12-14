@@ -11,6 +11,7 @@ pub mod identity;
 pub mod logging;
 pub mod node;
 pub mod peer_api;
+pub mod ring;
 pub mod runtime;
 
 pub use config::Config;

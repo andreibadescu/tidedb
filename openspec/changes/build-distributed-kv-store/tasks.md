@@ -37,9 +37,9 @@
 
 ## 5. Partitioning
 
-- [ ] 5.1 Implement deterministic token generation per node (`xxh3_64(node_id ++ i)`), the immutable `Ring` and the replica-list walk (N distinct members, small-cluster fallback, pending owners kept separate); verify unit tests for deterministic placement, three distinct replicas and the two-node cluster case
-- [ ] 5.2 Add ring balance and minimal-movement tests; verify that with 128 vnodes each of 5 nodes is primary for 14,000–26,000 of 100,000 random keys, and that adding a node changes only lists that now include it
-- [ ] 5.3 Write the partitioning section of `docs/architecture.md` (hash ring, virtual nodes, replica lists, why not `hash % n`); verify the doc's numbers match the balance test output
+- [x] 5.1 Implement deterministic token generation per node (`xxh3_64(node_id ++ i)`), the immutable `Ring` and the replica-list walk (N distinct members, small-cluster fallback, pending owners kept separate); verify unit tests for deterministic placement, three distinct replicas and the two-node cluster case
+- [x] 5.2 Add ring balance and minimal-movement tests; verify that with 128 vnodes each of 5 nodes is primary for 14,000–26,000 of 100,000 random keys, and that adding a node changes only lists that now include it
+- [x] 5.3 Write the partitioning section of `docs/architecture.md` (hash ring, virtual nodes, replica lists, why not `hash % n`); verify the doc's numbers match the balance test output
 
 ## 6. Cluster membership
 

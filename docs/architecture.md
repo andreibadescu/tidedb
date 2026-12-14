@@ -234,3 +234,62 @@ each key.
 - A micro-benchmark: `cargo run --release -p tidekv-storage --example storage_bench`.
 
 Code: `crates/tidekv-storage/src/`.
+
+## Partitioning: which nodes store a key
+
+**The problem.** With several nodes, every node must be able to work out on its own which
+nodes hold a given key, and adding or removing a node should move as little data as possible.
+
+**Why not `hash(key) % number_of_nodes`?** It spreads keys evenly, but when the number of
+nodes changes from 4 to 5, almost every key maps to a different node. Nearly the whole
+dataset would have to move.
+
+**Consistent hashing.** Picture the output of a 64-bit hash function as a clock face, from 0
+round to 2^64 − 1 and back to 0.
+
+```
+                      0
+              B  ●         ● A
+           A ●                ● C        ● = a token (a node's marker on the ring)
+          C ●     key ✕ ─┐     ● B       ✕ = hash of a key
+           B ●           └───► ● A  ◄── the key belongs to A (first marker clockwise),
+              C  ●         ● B            then the next distinct nodes: B, then C
+                     2^63
+```
+
+- Each node places **tokens** (markers) on the ring. A token is `xxh3_64(node_id, i)`, so
+  tokens depend only on the node ID and stay the same across restarts.
+- A key's position is `xxh3_64(key)`, its **token**.
+- The key is stored on the first **N distinct nodes** found walking clockwise from its
+  position (N = replication factor, default 3). The first is the **primary**. This list is
+  the key's **replica list**.
+- When a node joins, it only takes over the arcs just before its own tokens. Every other key
+  keeps its replica list.
+
+**Virtual nodes.** With one token per node, the arcs would be very uneven: one node could get
+half the ring. So each node places many tokens (`--vnodes`, default 128) and owns many small
+arcs. The random variation evens out: a node's share varies by roughly ±9% (about 1/√128).
+
+Measured by the tests in `crates/tidekv-node/src/ring.rs`:
+
+| Check | Result |
+|---|---|
+| 100,000 random keys on 5 nodes: primary keys per node | 18,413 – 21,961 (ideal 20,000; required 14,000 – 26,000) |
+| Worst deviation from the average share, 60 random clusters of 3, 5 and 10 nodes | 25.8% (required under 30%) |
+| Adding a 5th node to 4 (N = 3): keys whose replica list changed | 60.9% (ideal 3/5 = 60%), every one now including the new node |
+
+**Small clusters.** If there are fewer nodes than N, every node holds every key. Consistency
+levels count against the real number of replicas, so a single-node cluster accepts `quorum`
+writes.
+
+**Settings must match.** Every node must use the same `--replication-factor` and `--vnodes`,
+or they would disagree about where keys live. A node with different values is refused when
+it tries to join.
+
+**Trade-off.** More virtual nodes give better balance, but there are more ranges to compare
+during repair, and gossip messages get bigger (each node's tokens are gossiped).
+Cassandra lowered its default from 256 to 16 by placing tokens smartly instead of randomly.
+TideKV keeps random placement with 128 tokens, because it is simple and the balance is
+measurable.
+
+Code: `crates/tidekv-node/src/ring.rs`.
