@@ -1,4 +1,4 @@
-# CI/CD for TideKV.
+# CI/CD for TideDB.
 #
 #   pull requests and pushes: quality gates, image build + vulnerability scan, Helm lint,
 #                             end-to-end test on kind
@@ -58,7 +58,7 @@ jobs:
       - name: Dependency age (published 7+ days before the last Cargo.lock change)
         run: CUTOFF="$(git log -1 --format=%cs -- Cargo.lock)" scripts/check-dep-age.sh
       - name: Dashboards and alerts use only exported metrics
-        run: cargo build --release --locked -p tidekv-node && scripts/check-monitoring.sh
+        run: cargo build --release --locked -p tidedb-node && scripts/check-monitoring.sh
 
   helm:
     name: Helm and monitoring lint
@@ -71,7 +71,7 @@ jobs:
         with:
           version: ${{ env.HELM_VERSION }}
       - name: Lint
-        run: helm lint --strict deploy/helm/tidekv
+        run: helm lint --strict deploy/helm/tidedb
       - name: Alert rules are valid
         run: >-
           docker run --rm -v "$PWD/deploy/prometheus:/rules:ro" --entrypoint promtool
@@ -79,7 +79,7 @@ jobs:
           check rules /rules/alerts.yml
       - name: Render with every optional feature
         run: |
-          helm template tidekv deploy/helm/tidekv \
+          helm template tidedb deploy/helm/tidedb \
             --set serviceMonitor.enabled=true --set prometheusRule.enabled=true \
             --set networkPolicy.enabled=true --set grafanaDashboard.enabled=true > rendered.yaml
           for setting in "runAsNonRoot: true" "readOnlyRootFilesystem: true" \
@@ -104,7 +104,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ghcr.io/${{ github.repository_owner }}/tidekv
+          images: ghcr.io/${{ github.repository_owner }}/tidedb
           tags: |
             type=sha
             type=ref,event=branch
@@ -115,15 +115,15 @@ jobs:
         with:
           context: .
           load: true
-          tags: tidekv:ci
+          tags: tidedb:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Check image behaviour (non-root, read-only, health check, graceful stop, size)
-        run: scripts/check-image.sh tidekv:ci
+        run: scripts/check-image.sh tidedb:ci
       - name: Scan for vulnerabilities (fail on fixable critical/high)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: tidekv:ci
+          image-ref: tidedb:ci
           version: ${{ env.TRIVY_VERSION }}
           severity: CRITICAL,HIGH
           ignore-unfixed: true
@@ -162,7 +162,7 @@ jobs:
         with:
           context: .
           load: true
-          tags: tidekv:e2e
+          tags: tidedb:e2e
           cache-from: type=gha
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
@@ -172,15 +172,15 @@ jobs:
         with:
           version: ${{ env.KIND_VERSION }}
           node_image: ${{ env.KIND_NODE_IMAGE }}
-          cluster_name: tidekv-e2e
+          cluster_name: tidedb-e2e
       - name: End-to-end test
-        run: KIND_CLUSTER=tidekv-e2e scripts/k8s-e2e.sh --reuse-cluster --skip-build
+        run: KIND_CLUSTER=tidedb-e2e scripts/k8s-e2e.sh --reuse-cluster --skip-build
       - name: Diagnostics
         if: failure()
         run: |
-          kubectl -n tidekv-e2e get pods -o wide || true
-          kubectl -n tidekv-e2e describe pods || true
-          kubectl -n tidekv-e2e logs -l app.kubernetes.io/name=tidekv --tail=200 --prefix || true
+          kubectl -n tidedb-e2e get pods -o wide || true
+          kubectl -n tidedb-e2e describe pods || true
+          kubectl -n tidedb-e2e logs -l app.kubernetes.io/name=tidedb --tail=200 --prefix || true
 
   chaos:
     name: Chaos test
@@ -195,4 +195,4 @@ jobs:
       - name: Chaos test (the log prints the seed; rerun with CHAOS_SEED=<seed>)
         env:
           CHAOS_SECS: ${{ inputs.chaos_secs || '120' }}
-        run: cargo test --release --locked -p tidekv-node --test chaos -- --ignored --nocapture
+        run: cargo test --release --locked -p tidedb-node --test chaos -- --ignored --nocapture

@@ -35,10 +35,10 @@ Requirements are in `specs/*/spec.md`. This document covers only how they are me
 
 | Crate | Kind | Contents |
 |---|---|---|
-| `tidekv-types` | lib | Shared types: HLC timestamp, record, consistency level, API request/response bodies |
-| `tidekv-storage` | lib | The single-node LSM storage engine. It knows nothing about networking. |
-| `tidekv-node` | lib + bin `tidekv-server` | Membership, ring, coordinator, hints, repair, HTTP servers, config, logging |
-| `tidekv-cli` | bin `tidekv` | Command-line client and benchmark |
+| `tidedb-types` | lib | Shared types: HLC timestamp, record, consistency level, API request/response bodies |
+| `tidedb-storage` | lib | The single-node LSM storage engine. It knows nothing about networking. |
+| `tidedb-node` | lib + bin `tidedb-server` | Membership, ring, coordinator, hints, repair, HTTP servers, config, logging |
+| `tidedb-cli` | bin `tidedb` | Command-line client and benchmark |
 
 - **Why:** each crate maps to one concept, can be tested on its own, and the storage engine can be benchmarked without a cluster.
 - **Alternative:** one crate with modules. It is simpler, but the boundaries are easier to break and a reviewer sees less structure.
@@ -209,7 +209,7 @@ The servers use a small custom accept loop on hyper instead of `axum::serve`. Ev
 
 ### 10. Configuration, logging and shutdown
 
-- **Config:** clap derive with `env = "TIDEKV_..."` on every argument, which gives "flag beats env beats default" for free. After parsing, a `validate()` step checks ranges and cross-field rules and fails fast with the setting's name.
+- **Config:** clap derive with `env = "TIDEDB_..."` on every argument, which gives "flag beats env beats default" for free. After parsing, a `validate()` step checks ranges and cross-field rules and fails fast with the setting's name.
 - **Fast timings for tests:** gossip interval, failure timeout, hint and repair intervals are all settable, so tests can run with 100 ms gossip and a 500 ms failure timeout.
 - **Logs:**
   - `tracing` with `tracing-subscriber`. The default format is human-readable.
@@ -250,11 +250,11 @@ The servers use a small custom accept loop on hyper instead of `axum::serve`. Ev
   - ring balance and minimal movement
   - gossip merge rules
 - **Model-based property test** for storage: random puts, deletes, flushes, compactions and restarts are applied both to the engine and to a simple `BTreeMap` model, and the two must agree on every read.
-- **In-process cluster harness** (`tidekv-node/tests/`):
+- **In-process cluster harness** (`tidedb-node/tests/`):
   - Starts N nodes in one test process on port 0, each with its own temp directory and fast timings.
   - Can stop a node without a clean shutdown (a simulated crash), start it again with the same directory, or block traffic to it through the transport.
   - Every replication, membership and repair scenario in the specs becomes a test here.
-- **Process tests** use the real `tidekv-server` binary (`CARGO_BIN_EXE_*`) for scenarios that need a real process: SIGTERM, JSON log format, env-var config, exit codes, and the CLI against a running node.
+- **Process tests** use the real `tidedb-server` binary (`CARGO_BIN_EXE_*`) for scenarios that need a real process: SIGTERM, JSON log format, env-var config, exit codes, and the CLI against a running node.
 - **Chaos test (ignored by default; run with `cargo test -- --ignored chaos`):**
   - Concurrent writers at `quorum` while nodes are killed and restarted at random.
   - At the end, a repair runs and every acknowledged write must be readable at `quorum` with its value or a newer one.
@@ -280,5 +280,5 @@ There is no migration, because this is a new system.
 
 ## Open Questions
 
-- **Project name:** "TideKV" is a working name. Renaming before the first public push is a search-and-replace and changes no design.
+- **Project name:** "TideDB" is a working name. Renaming before the first public push is a search-and-replace and changes no design.
 - **License:** MIT or Apache-2.0 dual licensing (the Rust community default) is assumed. The owner can change it before publishing.

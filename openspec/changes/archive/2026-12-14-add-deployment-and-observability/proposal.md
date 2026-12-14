@@ -2,7 +2,7 @@
 
 ## Why
 
-TideKV is a working distributed database. What employers hiring for DevOps will look at is
+TideDB is a working distributed database. What employers hiring for DevOps will look at is
 everything around it: can it be packaged, deployed, observed, upgraded, scaled and shipped
 automatically and safely? This change adds that layer. Every piece must be runnable and
 verifiable on a laptop with Docker, kind and Helm.
@@ -15,12 +15,12 @@ verifiable on a laptop with Docker, kind and Helm.
   - cluster membership as each node sees it
   - storage internals (SSTables, memtable, flushes, compactions, disk bytes)
 - **Container image.** A multi-stage Dockerfile builds a small Debian-slim image. It contains
-  both binaries, runs as a non-root user, is configured through `TIDEKV_*` environment
+  both binaries, runs as a non-root user, is configured through `TIDEDB_*` environment
   variables, stores data in a volume, and has a built-in health check. Base images are pinned
   by digest.
 - **CLI `health` command,** used by the image's health check and handy in scripts.
 - **Local stack.** A docker compose file runs a 3-node cluster plus Prometheus (with alert
-  rules) and Grafana (with a provisioned TideKV dashboard).
+  rules) and Grafana (with a provisioned TideDB dashboard).
 - **Monitoring as code.** A Grafana dashboard and Prometheus alert rules (node down, member
   down, error rate, latency, hint backlog, clock skew), each with a runbook entry.
 - **Kubernetes Helm chart:**
@@ -28,7 +28,7 @@ verifiable on a laptop with Docker, kind and Helm.
     before pods are ready) and per-pod volumes
   - startup, liveness and readiness probes, a pre-stop delay, a PodDisruptionBudget and
     anti-affinity
-  - a hardened security context, an optional NetworkPolicy (peer port only between TideKV
+  - a hardened security context, an optional NetworkPolicy (peer port only between TideDB
     pods), an optional ServiceMonitor and PrometheusRule, and a `helm test`
 - **Safe scale-in on Kubernetes.** A decommissioned node that is restarted, which Kubernetes
   does until the pod is removed, stays idle (alive, not ready) instead of crash-looping or
@@ -56,9 +56,9 @@ beyond what buildx provides, managed cloud deployments (Terraform).
 
 ### New Capabilities
 - `metrics`: the Prometheus metrics endpoint: which metric families exist, their labels and meaning.
-- `container-image`: how the TideKV image is built and behaves: contents, user, configuration, volume, health check, signals.
+- `container-image`: how the TideDB image is built and behaves: contents, user, configuration, volume, health check, signals.
 - `local-deployment`: the docker compose stack, with a 3-node cluster, Prometheus and Grafana.
-- `monitoring`: the Grafana dashboard and Prometheus alert rules shipped with TideKV.
+- `monitoring`: the Grafana dashboard and Prometheus alert rules shipped with TideDB.
 - `kubernetes-deployment`: the Helm chart: cluster formation, probes, disruption budget, security, scaling, rolling restarts and the end-to-end test.
 - `ci-pipeline`: the automated checks, image publishing and scheduled chaos testing.
 
@@ -69,9 +69,9 @@ beyond what buildx provides, managed cloud deployments (Terraform).
 ## Impact
 
 - **Code:**
-  - a metrics module and `/metrics` route in `tidekv-node`
+  - a metrics module and `/metrics` route in `tidedb-node`
   - counters in the coordinator, hints, repair and gossip
-  - a disk-size statistic in `tidekv-storage`
+  - a disk-size statistic in `tidedb-storage`
   - a decommissioned flag in the node identity
   - the CLI `health` command
 - **New files:**

@@ -1,7 +1,0 @@
-apiVersion: v2
-name: tidekv
-description: TideKV, a distributed Dynamo-style key-value database written in Rust
-type: application
-version: 0.1.0
-appVersion: "0.1.0"
-keywords: [database, key-value, nosql, distributed]

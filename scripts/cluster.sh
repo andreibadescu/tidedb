@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs a local 3-node TideKV cluster from the release build, for demos and experiments.
+# Runs a local 3-node TideDB cluster from the release build, for demos and experiments.
 #
 #   scripts/cluster.sh up            build (if needed) and start nodes 1-3, wait until ready
 #   scripts/cluster.sh status        show the cluster as seen by the first live node
@@ -11,13 +11,13 @@
 #   scripts/cluster.sh clean         stop every node and delete .cluster/ (all data)
 #
 # Node n listens for clients on 127.0.0.1:70n0 (7070, 7080, 7090) and for peers on 70n1.
-# Node 1 is on the CLI's default address, so `tidekv get k` talks to it.
+# Node 1 is on the CLI's default address, so `tidedb get k` talks to it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 ROOT=.cluster
-SERVER=target/release/tidekv-server
-CLI=target/release/tidekv
+SERVER=target/release/tidedb-server
+CLI=target/release/tidedb
 NODES=(1 2 3)
 SEED=127.0.0.1:7071
 
@@ -33,7 +33,7 @@ running() {
 build() {
   if [[ ! -x $SERVER || ! -x $CLI || -n ${REBUILD:-} ]]; then
     echo "building release binaries..."
-    cargo build --release --quiet -p tidekv-node -p tidekv-cli
+    cargo build --release --quiet -p tidedb-node -p tidedb-cli
   fi
 }
 
@@ -46,7 +46,7 @@ start_node() {
     --listen "127.0.0.1:$(client_port "$n")" \
     --peer-listen "127.0.0.1:$(peer_port "$n")" \
     --seeds "$SEED" \
-    ${TIDEKV_EXTRA_ARGS:-} \
+    ${TIDEDB_EXTRA_ARGS:-} \
     >>"$ROOT/node$n/log" 2>&1 &
   echo $! >"$(pid_file "$n")"
   echo "node $n started (pid $!, client 127.0.0.1:$(client_port "$n"))"

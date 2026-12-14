@@ -1,18 +1,18 @@
-# TideKV architecture
+# TideDB architecture
 
-This guide explains how TideKV works and why it is built this way. It assumes no database
-background. Each section starts with the idea in plain words, then shows how TideKV
+This guide explains how TideDB works and why it is built this way. It assumes no database
+background. Each section starts with the idea in plain words, then shows how TideDB
 implements it and what the trade-off is.
 
 ## The big picture
 
-TideKV is a **key-value store**: you `put` a value under a key, `get` it back and `delete`
+TideDB is a **key-value store**: you `put` a value under a key, `get` it back and `delete`
 it, like a dictionary that lives on several machines. It is **distributed**: data is spread
 over a cluster of nodes and copied to several of them, so the cluster keeps working when
 machines fail.
 
 ```
-                    clients (curl, the tidekv CLI, applications)
+                    clients (curl, the tidedb CLI, applications)
                                     │  HTTP  :7070
           ┌─────────────────────────┼─────────────────────────┐
           ▼                         ▼                         ▼
@@ -48,10 +48,10 @@ The code follows the same split:
 
 | Crate | Contents |
 |---|---|
-| `tidekv-types` | timestamps, the hybrid logical clock, records, consistency levels, API bodies |
-| `tidekv-storage` | the single-node storage engine |
-| `tidekv-node` | membership, partitioning, replication, hints, repair, HTTP APIs, the `tidekv-server` binary |
-| `tidekv-cli` | the `tidekv` command-line client and benchmark |
+| `tidedb-types` | timestamps, the hybrid logical clock, records, consistency levels, API bodies |
+| `tidedb-storage` | the single-node storage engine |
+| `tidedb-node` | membership, partitioning, replication, hints, repair, HTTP APIs, the `tidedb-server` binary |
+| `tidedb-cli` | the `tidedb` command-line client and benchmark |
 
 ## Timestamps and last-write-wins
 
@@ -67,7 +67,7 @@ the version with the highest timestamp. Cassandra and DynamoDB use this rule.
 A node whose clock jumped back a minute would stamp new writes as older than writes it
 made a minute ago, and those new writes would lose.
 
-**Hybrid logical clocks (HLC).** TideKV stamps writes with a hybrid logical clock: wall-clock
+**Hybrid logical clocks (HLC).** TideDB stamps writes with a hybrid logical clock: wall-clock
 time plus a counter.
 
 - If the wall clock has moved forward, use it and reset the counter.
@@ -84,7 +84,7 @@ A timestamp has three parts, compared in order:
          logical counter
 ```
 
-This is the text form you see in API responses and the `X-TideKV-Timestamp` header.
+This is the text form you see in API responses and the `X-TideDB-Timestamp` header.
 
 **What this guarantees:**
 
@@ -99,11 +99,11 @@ This is the text form you see in API responses and the `X-TideKV-Timestamp` head
   other is lost. Systems such as Riak use *vector clocks* to detect this and return both
   values ("siblings") for the application to merge. That is more powerful but pushes
   complexity onto every client. LWW keeps the API simple.
-- A node whose clock is far ahead can make its writes win for a while. TideKV accepts such
+- A node whose clock is far ahead can make its writes win for a while. TideDB accepts such
   timestamps, because rejecting them would break replication, but logs a warning when one is
   more than `max_clock_drift` (60 s) ahead. Run NTP on every node.
 
-Code: `crates/tidekv-types/src/hlc.rs` and `timestamp.rs`.
+Code: `crates/tidedb-types/src/hlc.rs` and `timestamp.rs`.
 
 ## Storage engine (one node)
 
@@ -111,7 +111,7 @@ Code: `crates/tidekv-types/src/hlc.rs` and `timestamp.rs`.
 a millisecond later, and it must stay fast. Disks are slow at writing to random places in a
 file and fast at appending to the end.
 
-**The idea: a log-structured merge tree (LSM tree).** TideKV never edits a data file in place.
+**The idea: a log-structured merge tree (LSM tree).** TideDB never edits a data file in place.
 Cassandra, RocksDB, LevelDB and ScyllaDB all use this design.
 
 ```
@@ -139,7 +139,7 @@ replays the log to rebuild the memtable.
   is too short or fails its checksum marks the end of the log, and everything before it is
   recovered.
 - **`fsync`.** Writing a file normally only reaches the operating system's cache. `fsync`
-  forces the data onto the disk. Only then does it survive a power cut. On macOS TideKV gets
+  forces the data onto the disk. Only then does it survive a power cut. On macOS TideDB gets
   the stronger `F_FULLFSYNC` (Rust's `sync_data` uses it), which also flushes the drive's own
   cache and takes a few milliseconds.
 - **Group commit.** At a few milliseconds per fsync, one fsync per write would cap a node at a
@@ -172,7 +172,7 @@ An SSTable is never modified after it is written. Its layout:
   `token = xxh3_64(key)` is the key's position on the hash ring (see Partitioning). The
   cluster moves and repairs data one ring range at a time, and with this order a range is one
   sequential read. Cassandra does the same. The cost is that there is no "list keys in
-  alphabetical order", which TideKV does not offer.
+  alphabetical order", which TideDB does not offer.
 - **Finding a key** reads one 4 KiB block. A binary search over the in-memory index picks the
   block, and the block is scanned.
 - **Atomic files.** Files are written under a `.tmp` name, fsynced and then renamed. A rename
@@ -227,14 +227,14 @@ each key.
 
 - Unit tests for each piece: WAL torn and corrupt tails, SSTable round trip and corruption
   detection, bloom filter accuracy, compaction and tombstone purging.
-- A **model-based property test** (`crates/tidekv-storage/tests/model.rs`). It runs 256
+- A **model-based property test** (`crates/tidedb-storage/tests/model.rs`). It runs 256
   random sequences of puts, deletes, flushes, compactions, clean restarts and simulated
   crashes against both the engine and a plain in-memory map, and they must agree after every
   step. With the tombstone safety rule deliberately disabled, the test fails, which shows it
   can catch that bug.
-- A micro-benchmark: `cargo run --release -p tidekv-storage --example storage_bench`.
+- A micro-benchmark: `cargo run --release -p tidedb-storage --example storage_bench`.
 
-Code: `crates/tidekv-storage/src/`.
+Code: `crates/tidedb-storage/src/`.
 
 ## Partitioning: which nodes store a key
 
@@ -271,7 +271,7 @@ round to 2^64 − 1 and back to 0.
 half the ring. So each node places many tokens (`--vnodes`, default 128) and owns many small
 arcs. The random variation evens out: a node's share varies by roughly ±9% (about 1/√128).
 
-Measured by the tests in `crates/tidekv-node/src/ring.rs`:
+Measured by the tests in `crates/tidedb-node/src/ring.rs`:
 
 | Check | Result |
 |---|---|
@@ -290,10 +290,10 @@ it tries to join.
 **Trade-off.** More virtual nodes give better balance, but there are more ranges to compare
 during repair, and gossip messages get bigger (each node's tokens are gossiped).
 Cassandra lowered its default from 256 to 16 by placing tokens smartly instead of randomly.
-TideKV keeps random placement with 128 tokens, because it is simple and the balance is
+TideDB keeps random placement with 128 tokens, because it is simple and the balance is
 measurable.
 
-Code: `crates/tidekv-node/src/ring.rs`.
+Code: `crates/tidedb-node/src/ring.rs`.
 
 ## Membership: who is in the cluster
 
@@ -360,7 +360,7 @@ The cluster status endpoint shows each member as seen by the node you ask:
 curl -s http://127.0.0.1:7070/v1/cluster
 ```
 
-Code: `crates/tidekv-node/src/membership.rs` (merge rules, liveness, rings) and `gossip.rs`
+Code: `crates/tidedb-node/src/membership.rs` (merge rules, liveness, rings) and `gossip.rs`
 (join handshake, gossip rounds).
 
 ## Replication: keeping N copies
@@ -421,7 +421,7 @@ The test reads at `quorum` through every node, including the stale one, and alwa
 The original Dynamo paper used a **sloppy quorum**: if a replica was down, a write could be
 stored on some other healthy node and still count towards W. That accepts more writes during
 failures, but the R + W > N guarantee breaks, because the stand-in node is not one a later
-read will ask. TideKV uses a **strict quorum**: only real replicas count. Writes for down
+read will ask. TideDB uses a **strict quorum**: only real replicas count. Writes for down
 replicas are kept as hints (next section), but hints never count. In CAP terms, `quorum`
 picks consistency over availability: with 2 of 3 replicas down, quorum requests fail with
 `503 insufficient_replicas`, while `one` still works.
@@ -447,7 +447,7 @@ The clock-skew test runs node 0 with a clock **one minute ahead**:
 With the clock step disabled, the same test fails: the overwrite gets an older timestamp and
 loses.
 
-Code: `crates/tidekv-node/src/coordinator.rs`.
+Code: `crates/tidedb-node/src/coordinator.rs`.
 
 ## Hinted handoff
 
@@ -482,7 +482,7 @@ Whatever hints miss, anti-entropy repair (next section) fixes. Cassandra makes t
 during a delete gets the tombstone when it returns. It does not hand the old value back. The
 test `delete_while_a_replica_is_down_stays_deleted` checks this.
 
-Code: `crates/tidekv-node/src/hints.rs` and the delivery loop in `coordinator.rs`.
+Code: `crates/tidedb-node/src/hints.rs` and the delivery loop in `coordinator.rs`.
 
 ## Anti-entropy repair
 
@@ -494,7 +494,7 @@ Something must regularly check that replicas really hold the same data. The name
 **The naive way** is for replica A to send all its keys to replica B for comparison. That
 moves the whole dataset every time, even when everything already matches.
 
-**Fingerprints and Merkle trees.** TideKV compares compact fingerprints instead:
+**Fingerprints and Merkle trees.** TideDB compares compact fingerprints instead:
 
 1. Each side splits the range into **1,024 buckets** by token. For each bucket it computes a
    fingerprint: the XOR of a hash of every record in it (key + timestamp + tombstone flag).
@@ -520,7 +520,7 @@ and moved **2 records**: exactly the two that differed.
 | Trigger | What is repaired |
 |---|---|
 | Every `--repair-interval-secs` (10 min; `0` disables) | ranges where this node is the **primary**, against the other replicas, so each range is repaired once per cycle, not N times |
-| `POST /v1/admin/repair` (or `tidekv cluster repair`) | every range this node replicates; returns ranges compared, in sync, records moved, errors |
+| `POST /v1/admin/repair` (or `tidedb cluster repair`) | every range this node replicates; returns ranges compared, in sync, records moved, errors |
 | Membership change | ranges this node just **gained**, pulled at once from the other replicas |
 
 Repair handles one range at a time with a short pause between ranges (`--repair-pause-ms`), so
@@ -538,11 +538,11 @@ the runbook: wipe the node and rejoin it.
 handed over. `POST /v1/admin/cleanup` runs a full compaction that drops every record whose key
 this node no longer replicates. Cassandra has the same `nodetool cleanup`.
 
-Code: `crates/tidekv-node/src/repair.rs`.
+Code: `crates/tidedb-node/src/repair.rs`.
 
 ## Topology changes
 
-Adding and removing nodes is where distributed databases most often lose data. TideKV
+Adding and removing nodes is where distributed databases most often lose data. TideDB
 handles three cases.
 
 **Joining (scaling out).** A new node must not answer reads before it has data. Otherwise a
@@ -584,4 +584,4 @@ that take over its ranges pull them from the remaining replicas, which restores 
 replication factor. Removing a node that is still up is refused: decommission it instead, so
 its data is handed over properly.
 
-Code: `crates/tidekv-node/src/topology.rs`.
+Code: `crates/tidedb-node/src/topology.rs`.

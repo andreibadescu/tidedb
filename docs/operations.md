@@ -1,13 +1,13 @@
-# Operating TideKV
+# Operating TideDB
 
-How to run, configure and look after TideKV nodes. To learn how the system works, see
+How to run, configure and look after TideDB nodes. To learn how the system works, see
 [architecture.md](architecture.md).
 
 ## Running a single node
 
 ```bash
 cargo build --release
-./target/release/tidekv-server --data-dir ./data/node1
+./target/release/tidedb-server --data-dir ./data/node1
 ```
 
 The node listens for clients on `127.0.0.1:7070` and for other nodes on `127.0.0.1:7071`.
@@ -24,7 +24,7 @@ curl http://127.0.0.1:7070/health/ready
 To expose the node, bind to all interfaces and tell peers which address to use:
 
 ```bash
-tidekv-server --listen 0.0.0.0:7070 --peer-listen 0.0.0.0:7071 --advertise 10.0.0.5:7071
+tidedb-server --listen 0.0.0.0:7070 --peer-listen 0.0.0.0:7071 --advertise 10.0.0.5:7071
 ```
 
 ## Configuration reference
@@ -35,34 +35,34 @@ and exits with code 2 and a message naming the bad setting if one is invalid.
 
 | Flag | Environment variable | Default | Meaning |
 |---|---|---|---|
-| `--listen` | `TIDEKV_LISTEN` | `127.0.0.1:7070` | Address of the client HTTP API (`/v1/...`, `/health/...`) |
-| `--peer-listen` | `TIDEKV_PEER_LISTEN` | `127.0.0.1:7071` | Address of the node-to-node API (gossip, replication, repair) |
-| `--advertise` | `TIDEKV_ADVERTISE` | the bound --peer-listen address | Peer address other nodes use to reach this node, as host:port |
-| `--advertise-client` | `TIDEKV_ADVERTISE_CLIENT` | the bound --listen address | Client API address shown in cluster status |
-| `--data-dir` | `TIDEKV_DATA_DIR` | `./data` | Directory for SSTables, the write-ahead log, hints and the node identity |
-| `--cluster-name` | `TIDEKV_CLUSTER_NAME` | `tidekv` | Name of the cluster. A node refuses to join a cluster with a different name |
-| `--seeds` | `TIDEKV_SEEDS` | empty | Comma-separated peer addresses of seed nodes used to join the cluster. Empty, or only this node's own address: start a new cluster |
-| `--replication-factor` | `TIDEKV_REPLICATION_FACTOR` | `3` | Number of copies of every key (N). Must be the same on every node |
-| `--vnodes` | `TIDEKV_VNODES` | `128` | Positions on the hash ring per node (virtual nodes). Must be the same on every node |
-| `--request-timeout-ms` | `TIDEKV_REQUEST_TIMEOUT_MS` | `2000` | Time a coordinator waits for replicas before failing a request |
-| `--gossip-interval-ms` | `TIDEKV_GOSSIP_INTERVAL_MS` | `1000` | Time between gossip rounds |
-| `--failure-timeout-ms` | `TIDEKV_FAILURE_TIMEOUT_MS` | `5000` | A peer with no new heartbeat for this long is marked down |
-| `--hint-interval-ms` | `TIDEKV_HINT_INTERVAL_MS` | `10000` | Time between attempts to deliver stored hints |
-| `--max-hint-window-secs` | `TIDEKV_MAX_HINT_WINDOW_SECS` | `10800` | Hints older than this are dropped; anti-entropy repairs those keys instead |
-| `--max-hint-bytes` | `TIDEKV_MAX_HINT_BYTES` | `67108864` | Largest hint file per target node |
-| `--repair-interval-secs` | `TIDEKV_REPAIR_INTERVAL_SECS` | `600` | Time between background anti-entropy repairs. 0 disables periodic repair |
-| `--repair-pause-ms` | `TIDEKV_REPAIR_PAUSE_MS` | `10` | Pause between ranges during repair, so repair yields to client traffic |
-| `--wal-sync` | `TIDEKV_WAL_SYNC` | `always` | When the write-ahead log is forced to disk |
-| `--wal-sync-interval-ms` | `TIDEKV_WAL_SYNC_INTERVAL_MS` | `100` | Fsync period for --wal-sync interval |
-| `--memtable-bytes` | `TIDEKV_MEMTABLE_BYTES` | `4194304` | Memtable size that triggers a flush to an SSTable |
-| `--compaction-threshold` | `TIDEKV_COMPACTION_THRESHOLD` | `4` | Number of similar-sized SSTables that triggers a compaction |
-| `--gc-grace-secs` | `TIDEKV_GC_GRACE_SECS` | `864000` | Tombstone grace period. Tombstones older than this are purged by compaction. A node down for longer than this must be wiped before it rejoins |
-| `--max-clock-drift-ms` | `TIDEKV_MAX_CLOCK_DRIFT_MS` | `60000` | Warn when a received timestamp is this far ahead of the local clock |
-| `--drain-timeout-ms` | `TIDEKV_DRAIN_TIMEOUT_MS` | `10000` | On shutdown, time to let in-flight requests finish |
-| `--left-retention-secs` | `TIDEKV_LEFT_RETENTION_SECS` | `259200` | How long a removed node is remembered, so stale gossip cannot bring it back |
-| `--log-format` | `TIDEKV_LOG_FORMAT` | `text` | Log format |
-| `--log-level` | `TIDEKV_LOG_LEVEL` | $RUST_LOG, else info | Log level or filter, e.g. `info` or `tidekv_node=debug` |
-| `--unsafe-no-fsync` | `TIDEKV_UNSAFE_NO_FSYNC` | off | UNSAFE: never fsync. A power loss or OS crash loses data. For tests and throwaway clusters only |
+| `--listen` | `TIDEDB_LISTEN` | `127.0.0.1:7070` | Address of the client HTTP API (`/v1/...`, `/health/...`) |
+| `--peer-listen` | `TIDEDB_PEER_LISTEN` | `127.0.0.1:7071` | Address of the node-to-node API (gossip, replication, repair) |
+| `--advertise` | `TIDEDB_ADVERTISE` | the bound --peer-listen address | Peer address other nodes use to reach this node, as host:port |
+| `--advertise-client` | `TIDEDB_ADVERTISE_CLIENT` | the bound --listen address | Client API address shown in cluster status |
+| `--data-dir` | `TIDEDB_DATA_DIR` | `./data` | Directory for SSTables, the write-ahead log, hints and the node identity |
+| `--cluster-name` | `TIDEDB_CLUSTER_NAME` | `tidedb` | Name of the cluster. A node refuses to join a cluster with a different name |
+| `--seeds` | `TIDEDB_SEEDS` | empty | Comma-separated peer addresses of seed nodes used to join the cluster. Empty, or only this node's own address: start a new cluster |
+| `--replication-factor` | `TIDEDB_REPLICATION_FACTOR` | `3` | Number of copies of every key (N). Must be the same on every node |
+| `--vnodes` | `TIDEDB_VNODES` | `128` | Positions on the hash ring per node (virtual nodes). Must be the same on every node |
+| `--request-timeout-ms` | `TIDEDB_REQUEST_TIMEOUT_MS` | `2000` | Time a coordinator waits for replicas before failing a request |
+| `--gossip-interval-ms` | `TIDEDB_GOSSIP_INTERVAL_MS` | `1000` | Time between gossip rounds |
+| `--failure-timeout-ms` | `TIDEDB_FAILURE_TIMEOUT_MS` | `5000` | A peer with no new heartbeat for this long is marked down |
+| `--hint-interval-ms` | `TIDEDB_HINT_INTERVAL_MS` | `10000` | Time between attempts to deliver stored hints |
+| `--max-hint-window-secs` | `TIDEDB_MAX_HINT_WINDOW_SECS` | `10800` | Hints older than this are dropped; anti-entropy repairs those keys instead |
+| `--max-hint-bytes` | `TIDEDB_MAX_HINT_BYTES` | `67108864` | Largest hint file per target node |
+| `--repair-interval-secs` | `TIDEDB_REPAIR_INTERVAL_SECS` | `600` | Time between background anti-entropy repairs. 0 disables periodic repair |
+| `--repair-pause-ms` | `TIDEDB_REPAIR_PAUSE_MS` | `10` | Pause between ranges during repair, so repair yields to client traffic |
+| `--wal-sync` | `TIDEDB_WAL_SYNC` | `always` | When the write-ahead log is forced to disk |
+| `--wal-sync-interval-ms` | `TIDEDB_WAL_SYNC_INTERVAL_MS` | `100` | Fsync period for --wal-sync interval |
+| `--memtable-bytes` | `TIDEDB_MEMTABLE_BYTES` | `4194304` | Memtable size that triggers a flush to an SSTable |
+| `--compaction-threshold` | `TIDEDB_COMPACTION_THRESHOLD` | `4` | Number of similar-sized SSTables that triggers a compaction |
+| `--gc-grace-secs` | `TIDEDB_GC_GRACE_SECS` | `864000` | Tombstone grace period. Tombstones older than this are purged by compaction. A node down for longer than this must be wiped before it rejoins |
+| `--max-clock-drift-ms` | `TIDEDB_MAX_CLOCK_DRIFT_MS` | `60000` | Warn when a received timestamp is this far ahead of the local clock |
+| `--drain-timeout-ms` | `TIDEDB_DRAIN_TIMEOUT_MS` | `10000` | On shutdown, time to let in-flight requests finish |
+| `--left-retention-secs` | `TIDEDB_LEFT_RETENTION_SECS` | `259200` | How long a removed node is remembered, so stale gossip cannot bring it back |
+| `--log-format` | `TIDEDB_LOG_FORMAT` | `text` | Log format |
+| `--log-level` | `TIDEDB_LOG_LEVEL` | $RUST_LOG, else info | Log level or filter, e.g. `info` or `tidedb_node=debug` |
+| `--unsafe-no-fsync` | `TIDEDB_UNSAFE_NO_FSYNC` | off | UNSAFE: never fsync. A power loss or OS crash loses data. For tests and throwaway clusters only |
 
 `--replication-factor`, `--vnodes` and `--cluster-name` must be the same on every node. A
 node with different values is refused when it tries to join.
@@ -97,7 +97,7 @@ Client requests in that window get `503 unavailable`.
 Logs go to stdout, one line per event. Every line has a timestamp, level, node ID and
 message. Use `--log-format json` for log shippers (one JSON object per line, with top-level
 `timestamp`, `level`, `node_id`, `message`, `target` and the event's fields). Set the
-verbosity with `--log-level debug` or `RUST_LOG=tidekv_node=debug,info`.
+verbosity with `--log-level debug` or `RUST_LOG=tidedb_node=debug,info`.
 
 Events worth alerting on:
 
@@ -173,7 +173,7 @@ interval is far inside the 10-day default.
    and `--seeds` pointing at one or more existing nodes:
 
    ```bash
-   tidekv-server --data-dir /var/lib/tidekv --listen 0.0.0.0:7070 --peer-listen 0.0.0.0:7071 \
+   tidedb-server --data-dir /var/lib/tidedb --listen 0.0.0.0:7070 --peer-listen 0.0.0.0:7071 \
      --advertise 10.0.0.14:7071 --seeds 10.0.0.11:7071,10.0.0.12:7071
    ```
 

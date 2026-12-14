@@ -1,0 +1,118 @@
+# Number of TideDB nodes. Keep it at least cluster.replicationFactor.
+# To scale DOWN, use scripts/k8s-scale-down.sh: it decommissions nodes before removing pods.
+replicaCount: 3
+
+image:
+  repository: tidedb
+  # Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+clusterDomain: cluster.local
+
+cluster:
+  # A node refuses to join a cluster with a different name.
+  name: tidedb
+  # Copies of every key. Must not change after the cluster holds data.
+  replicationFactor: 3
+  # Ring positions per node. Must not change after the cluster holds data.
+  vnodes: 128
+
+# Node settings, passed as TIDEDB_* environment variables (see docs/operations.md).
+config:
+  walSync: always
+  logFormat: json
+  logLevel: info
+  requestTimeoutMs: 2000
+  gossipIntervalMs: 1000
+  failureTimeoutMs: 5000
+  hintIntervalMs: 10000
+  repairIntervalSecs: 600
+  gcGraceSecs: 864000
+  drainTimeoutMs: 10000
+
+# Extra environment variables for the TideDB container.
+extraEnv: []
+
+service:
+  type: ClusterIP
+  port: 7070
+peer:
+  port: 7071
+
+persistence:
+  enabled: true
+  size: 1Gi
+  # "" uses the cluster's default StorageClass.
+  storageClass: ""
+  accessModes: [ReadWriteOnce]
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+
+# Start all pods at once; non-seed nodes retry until the seed (pod 0) answers.
+podManagementPolicy: Parallel
+
+# At most one node down for voluntary disruptions (drains, upgrades): with
+# replicationFactor 3, quorum tolerates exactly one missing replica.
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+# Seconds Kubernetes waits after SIGTERM. Covers preStopSleepSeconds + drainTimeoutMs + flush.
+terminationGracePeriodSeconds: 30
+# Lets Services stop sending traffic to a terminating pod before it stops accepting connections.
+preStopSleepSeconds: 5
+
+# soft: prefer different machines; hard: require them; none: no rule.
+antiAffinity: soft
+affinity: {}
+nodeSelector: {}
+tolerations: []
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+networkPolicy:
+  # Restrict the peer port to TideDB pods of this release.
+  enabled: false
+  # Who may reach the client port (NetworkPolicyPeer list). Empty: everyone.
+  clientFrom: []
+
+metrics:
+  # prometheus.io/* annotations for annotation-based scraping.
+  podAnnotations: true
+
+# Prometheus Operator resources.
+serviceMonitor:
+  enabled: false
+  interval: 15s
+  labels: {}
+prometheusRule:
+  enabled: false
+  labels: {}
+
+# ConfigMap with the Grafana dashboard, for the Grafana sidecar (label grafana_dashboard: "1").
+grafanaDashboard:
+  enabled: false
+  labels:
+    grafana_dashboard: "1"

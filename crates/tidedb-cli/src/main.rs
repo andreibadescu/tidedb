@@ -1,0 +1,417 @@
+//! `tidedb`: command-line client for TideDB.
+//!
+//! Exit codes: 0 success, 1 error (including an unreachable node), 2 key not found.
+
+mod bench;
+
+use std::io::{IsTerminal, Read, Write};
+use std::process::ExitCode;
+use std::time::Duration;
+
+use anyhow::{Context, anyhow};
+use clap::{Args, Parser, Subcommand};
+use tidedb_types::api::{ClusterStatus, ErrorResponse};
+
+#[derive(Parser)]
+#[command(
+    name = "tidedb",
+    version,
+    about = "Command-line client for the TideDB database",
+    max_term_width = 100
+)]
+struct Cli {
+    /// Node to talk to (client API address).
+    #[arg(
+        long,
+        global = true,
+        env = "TIDEDB_NODE",
+        default_value = "http://127.0.0.1:7070"
+    )]
+    node: String,
+
+    /// Request timeout.
+    #[arg(
+        long,
+        global = true,
+        env = "TIDEDB_TIMEOUT_MS",
+        default_value_t = 10_000
+    )]
+    timeout_ms: u64,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Args, Clone)]
+struct Level {
+    /// Consistency level: one, quorum or all [default: quorum].
+    #[arg(long, short = 'c')]
+    consistency: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Store a value. Use `-` as the value to read it from stdin.
+    Put {
+        key: String,
+        value: String,
+        #[command(flatten)]
+        level: Level,
+    },
+    /// Print a value to stdout (exit code 2 if the key does not exist).
+    Get {
+        key: String,
+        #[command(flatten)]
+        level: Level,
+    },
+    /// Delete a key.
+    Delete {
+        key: String,
+        #[command(flatten)]
+        level: Level,
+    },
+    /// Inspect and operate the cluster.
+    #[command(subcommand)]
+    Cluster(ClusterCommand),
+    /// Check that the node is ready (exit code 0) or not (exit code 1).
+    Health,
+    /// Run a load test and report throughput and latency percentiles.
+    Bench(bench::BenchArgs),
+}
+
+#[derive(Subcommand)]
+enum ClusterCommand {
+    /// Show the members of the cluster as seen by the target node.
+    Status {
+        /// Print the raw JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run anti-entropy repair on the target node now.
+    Repair,
+    /// Delete data the target node no longer replicates (after adding nodes).
+    Cleanup,
+    /// Make the target node hand over its data and leave the cluster.
+    Decommission,
+    /// Remove a dead node from the cluster (run against any live node).
+    Remove { node_id: String },
+}
+
+/// The outcome of a command, mapped onto the process exit code.
+enum Outcome {
+    Ok,
+    NotFound(String),
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(cli).await {
+        Ok(Outcome::Ok) => ExitCode::SUCCESS,
+        Ok(Outcome::NotFound(msg)) => {
+            eprintln!("{msg}");
+            ExitCode::from(2)
+        }
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+pub fn base_url(node: &str) -> String {
+    let node = node.trim_end_matches('/');
+    if node.starts_with("http://") || node.starts_with("https://") {
+        node.to_string()
+    } else {
+        format!("http://{node}")
+    }
+}
+
+/// Percent-encodes a key for use as one URL path segment.
+pub fn encode_key(key: &str) -> String {
+    key.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b':' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+pub fn kv_url(base: &str, key: &str, consistency: Option<&str>) -> String {
+    let mut url = format!("{base}/v1/kv/{}", encode_key(key));
+    if let Some(c) = consistency {
+        url.push_str("?consistency=");
+        url.push_str(c);
+    }
+    url
+}
+
+struct Api {
+    http: reqwest::Client,
+    base: String,
+}
+
+impl Api {
+    async fn send(&self, req: reqwest::RequestBuilder) -> anyhow::Result<(u16, Vec<u8>)> {
+        let resp = req.send().await.map_err(|e| {
+            anyhow!(
+                "cannot reach TideDB node at {}: {}",
+                self.base,
+                root_cause(&e)
+            )
+        })?;
+        let status = resp.status().as_u16();
+        let body = resp
+            .bytes()
+            .await
+            .with_context(|| format!("reading the response from {}", self.base))?;
+        Ok((status, body.to_vec()))
+    }
+
+    async fn admin(&self, path: &str) -> anyhow::Result<serde_json::Value> {
+        let (status, body) = self
+            .send(self.http.post(format!("{}{path}", self.base)))
+            .await?;
+        if status >= 400 {
+            return Err(api_error(status, &body));
+        }
+        Ok(serde_json::from_slice(&body)?)
+    }
+}
+
+fn root_cause(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut cur = e;
+    while let Some(next) = cur.source() {
+        cur = next;
+    }
+    cur.to_string()
+}
+
+fn api_error(status: u16, body: &[u8]) -> anyhow::Error {
+    match serde_json::from_slice::<ErrorResponse>(body) {
+        Ok(e) => anyhow!("{} ({status}): {}", e.error.code, e.error.message),
+        Err(_) => anyhow!("HTTP {status}: {}", String::from_utf8_lossy(body)),
+    }
+}
+
+async fn run(cli: Cli) -> anyhow::Result<Outcome> {
+    let timeout = Duration::from_millis(cli.timeout_ms);
+    let base = base_url(&cli.node);
+    let http = reqwest::Client::builder()
+        .timeout(timeout)
+        .connect_timeout(Duration::from_secs(3))
+        .build()?;
+    let api = Api {
+        http,
+        base: base.clone(),
+    };
+    match cli.command {
+        Command::Put { key, value, level } => {
+            let value = if value == "-" {
+                let mut buf = Vec::new();
+                std::io::stdin()
+                    .read_to_end(&mut buf)
+                    .context("reading the value from stdin")?;
+                buf
+            } else {
+                value.into_bytes()
+            };
+            let (status, body) = api
+                .send(
+                    api.http
+                        .put(kv_url(&base, &key, level.consistency.as_deref()))
+                        .body(value),
+                )
+                .await?;
+            if status >= 400 {
+                return Err(api_error(status, &body));
+            }
+            let resp: serde_json::Value = serde_json::from_slice(&body)?;
+            eprintln!(
+                "ok: timestamp {} ({} replicas acknowledged)",
+                resp["timestamp"].as_str().unwrap_or("?"),
+                resp["acks"]
+            );
+            Ok(Outcome::Ok)
+        }
+        Command::Get { key, level } => {
+            let (status, body) = api
+                .send(
+                    api.http
+                        .get(kv_url(&base, &key, level.consistency.as_deref())),
+                )
+                .await?;
+            match status {
+                200 => {
+                    let mut out = std::io::stdout().lock();
+                    out.write_all(&body)?;
+                    if out.is_terminal() && !body.ends_with(b"\n") {
+                        out.write_all(b"\n")?;
+                    }
+                    Ok(Outcome::Ok)
+                }
+                404 => Ok(Outcome::NotFound(format!("not found: {key}"))),
+                _ => Err(api_error(status, &body)),
+            }
+        }
+        Command::Delete { key, level } => {
+            let (status, body) = api
+                .send(
+                    api.http
+                        .delete(kv_url(&base, &key, level.consistency.as_deref())),
+                )
+                .await?;
+            if status >= 400 {
+                return Err(api_error(status, &body));
+            }
+            eprintln!("ok: deleted {key}");
+            Ok(Outcome::Ok)
+        }
+        Command::Cluster(cmd) => cluster(&api, cmd).await,
+        Command::Health => {
+            let (status, _) = api
+                .send(api.http.get(format!("{base}/health/ready")))
+                .await?;
+            if status == 200 {
+                println!("ready");
+                Ok(Outcome::Ok)
+            } else {
+                println!("not ready");
+                Err(anyhow!("node at {base} is not ready (HTTP {status})"))
+            }
+        }
+        Command::Bench(args) => {
+            bench::run(args, &cli.node, timeout).await?;
+            Ok(Outcome::Ok)
+        }
+    }
+}
+
+async fn cluster(api: &Api, cmd: ClusterCommand) -> anyhow::Result<Outcome> {
+    match cmd {
+        ClusterCommand::Status { json } => {
+            let (status, body) = api
+                .send(api.http.get(format!("{}/v1/cluster", api.base)))
+                .await?;
+            if status >= 400 {
+                return Err(api_error(status, &body));
+            }
+            if json {
+                println!("{}", String::from_utf8_lossy(&body));
+            } else {
+                print!("{}", format_status(&serde_json::from_slice(&body)?));
+            }
+        }
+        ClusterCommand::Repair => {
+            let r = api.admin("/v1/admin/repair").await?;
+            println!(
+                "repair finished: {} ranges compared, {} already in sync, {} records transferred, {} errors",
+                r["ranges_compared"], r["ranges_in_sync"], r["records_transferred"], r["errors"]
+            );
+        }
+        ClusterCommand::Cleanup => {
+            let r = api.admin("/v1/admin/cleanup").await?;
+            println!("cleanup finished: {} records removed", r["records_removed"]);
+        }
+        ClusterCommand::Decommission => {
+            let r = api.admin("/v1/admin/decommission").await?;
+            println!(
+                "decommission {}: {}",
+                r["status"].as_str().unwrap_or("?"),
+                r["detail"].as_str().unwrap_or("")
+            );
+        }
+        ClusterCommand::Remove { node_id } => {
+            let r = api.admin(&format!("/v1/admin/remove/{node_id}")).await?;
+            println!(
+                "remove {}: {}",
+                r["status"].as_str().unwrap_or("?"),
+                r["detail"].as_str().unwrap_or("")
+            );
+        }
+    }
+    Ok(Outcome::Ok)
+}
+
+/// Renders cluster status as an aligned table. The answering node is marked with `*`.
+pub fn format_status(s: &ClusterStatus) -> String {
+    let mut out = format!(
+        "cluster {} | replication factor {} | {} vnodes per node | {} members\n\n",
+        s.cluster_name,
+        s.replication_factor,
+        s.vnodes,
+        s.members.len()
+    );
+    let header = [
+        "",
+        "NODE ID",
+        "ADDRESS",
+        "PEER ADDRESS",
+        "STATUS",
+        "OWNS",
+        "GEN",
+    ];
+    let rows: Vec<[String; 7]> = s
+        .members
+        .iter()
+        .map(|m| {
+            [
+                if m.node_id == s.node_id {
+                    "*".into()
+                } else {
+                    " ".into()
+                },
+                m.node_id.chars().take(8).collect(),
+                m.address.clone(),
+                m.peer_address.clone(),
+                m.status.clone(),
+                format!("{:.1}%", m.ring_share),
+                m.generation.to_string(),
+            ]
+        })
+        .collect();
+    let widths: Vec<usize> = (0..7)
+        .map(|i| {
+            rows.iter()
+                .map(|r| r[i].len())
+                .chain([header[i].len()])
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let line = |cells: &[String]| {
+        cells
+            .iter()
+            .zip(&widths)
+            .map(|(c, w)| format!("{c:<w$}"))
+            .collect::<Vec<_>>()
+            .join("  ")
+            .trim_end()
+            .to_string()
+            + "\n"
+    };
+    out.push_str(&line(&header.map(String::from)));
+    for r in rows {
+        out.push_str(&line(&r));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urls() {
+        assert_eq!(base_url("127.0.0.1:7070"), "http://127.0.0.1:7070");
+        assert_eq!(base_url("http://h:1/"), "http://h:1");
+        assert_eq!(
+            kv_url("http://h", "a/b c", Some("all")),
+            "http://h/v1/kv/a%2Fb%20c?consistency=all"
+        );
+        assert_eq!(kv_url("http://h", "user:1", None), "http://h/v1/kv/user:1");
+    }
+}

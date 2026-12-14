@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Packages TideKV for Kubernetes as a Helm chart that forms a cluster automatically, survives pod failures and voluntary disruptions, upgrades with rolling restarts, scales in both directions safely and follows security best practices.
+Packages TideDB for Kubernetes as a Helm chart that forms a cluster automatically, survives pod failures and voluntary disruptions, upgrades with rolling restarts, scales in both directions safely and follows security best practices.
 
 ## Requirements
 
@@ -35,15 +35,15 @@ Scaling out SHALL add nodes that stream their data before becoming ready. Scalin
 - **THEN** four members are `up` after scaling out; after scaling in, three are `up`, the removed node is `left`, and all data stays readable at `quorum`
 
 ### Requirement: Secure by default
-Pods SHALL run as a non-root user with a read-only root filesystem, no privilege escalation, all capabilities dropped and the `RuntimeDefault` seccomp profile. An optional NetworkPolicy SHALL allow the peer port only from TideKV pods.
+Pods SHALL run as a non-root user with a read-only root filesystem, no privilege escalation, all capabilities dropped and the `RuntimeDefault` seccomp profile. An optional NetworkPolicy SHALL allow the peer port only from TideDB pods.
 
 #### Scenario: Rendered security settings
 - **WHEN** the chart is rendered with default values
 - **THEN** the pod spec sets `runAsNonRoot`, `readOnlyRootFilesystem`, `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]` and `seccompProfile: RuntimeDefault`
 
 ### Requirement: Monitoring integration
-Pods SHALL carry Prometheus scrape annotations. The chart SHALL optionally create a ServiceMonitor and a PrometheusRule with the TideKV alert rules, for clusters running the Prometheus Operator.
+Pods SHALL carry Prometheus scrape annotations. The chart SHALL optionally create a ServiceMonitor and a PrometheusRule with the TideDB alert rules, for clusters running the Prometheus Operator.
 
 #### Scenario: Optional operator resources
 - **WHEN** the chart is rendered with `serviceMonitor.enabled=true` and `prometheusRule.enabled=true`
-- **THEN** the output contains a ServiceMonitor for the client port and a PrometheusRule containing the TideKV alerts
+- **THEN** the output contains a ServiceMonitor for the client port and a PrometheusRule containing the TideDB alerts

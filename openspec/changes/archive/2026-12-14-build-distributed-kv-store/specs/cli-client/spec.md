@@ -2,15 +2,15 @@
 
 ## Purpose
 
-The `tidekv` command-line tool lets people use and operate a TideKV cluster from a terminal: read and write data, inspect cluster health, run maintenance and measure performance.
+The `tidedb` command-line tool lets people use and operate a TideDB cluster from a terminal: read and write data, inspect cluster health, run maintenance and measure performance.
 
 ## ADDED Requirements
 
 ### Requirement: Target node selection
-The CLI SHALL send requests to the node address given by `--node` or the `TIDEKV_NODE` environment variable. The default is `http://127.0.0.1:7070`. If the node cannot be reached, the CLI SHALL print a clear error and exit with a non-zero code.
+The CLI SHALL send requests to the node address given by `--node` or the `TIDEDB_NODE` environment variable. The default is `http://127.0.0.1:7070`. If the node cannot be reached, the CLI SHALL print a clear error and exit with a non-zero code.
 
 #### Scenario: Node unreachable
-- **WHEN** a user runs `tidekv get k` and no node listens at the target address
+- **WHEN** a user runs `tidedb get k` and no node listens at the target address
 - **THEN** the CLI prints an error that names the address and exits with code 1
 
 ### Requirement: Data commands
@@ -22,11 +22,11 @@ The CLI SHALL provide these commands:
 Each command SHALL accept `--consistency`. A missing key SHALL make `get` exit with code 2. Other errors SHALL exit with code 1.
 
 #### Scenario: Round trip
-- **WHEN** a user runs `tidekv put greeting hello` and then `tidekv get greeting`
+- **WHEN** a user runs `tidedb put greeting hello` and then `tidedb get greeting`
 - **THEN** the second command prints `hello` and exits with code 0
 
 #### Scenario: Missing key
-- **WHEN** a user runs `tidekv get nothing-here`
+- **WHEN** a user runs `tidedb get nothing-here`
 - **THEN** the CLI prints a not-found message to stderr and exits with code 2
 
 ### Requirement: Cluster commands
@@ -36,12 +36,12 @@ The CLI SHALL provide:
 - `cluster remove <node-id>`
 
 #### Scenario: Status table
-- **WHEN** a user runs `tidekv cluster status` against a healthy three-node cluster
+- **WHEN** a user runs `tidedb cluster status` against a healthy three-node cluster
 - **THEN** the CLI prints a table with one row per node, showing node ID, address, status and ring share
 
 ### Requirement: Benchmark command
-`tidekv bench` SHALL run a configurable load (number of operations, concurrency, value size, read/write ratio, consistency level) against one or more nodes. It SHALL report throughput, latency percentiles (p50, p95, p99) and the error count.
+`tidedb bench` SHALL run a configurable load (number of operations, concurrency, value size, read/write ratio, consistency level) against one or more nodes. It SHALL report throughput, latency percentiles (p50, p95, p99) and the error count.
 
 #### Scenario: Write benchmark
-- **WHEN** a user runs `tidekv bench --ops 10000 --concurrency 32 --write-ratio 1.0`
+- **WHEN** a user runs `tidedb bench --ops 10000 --concurrency 32 --write-ratio 1.0`
 - **THEN** the CLI performs 10,000 writes and prints operations per second, p50/p95/p99 latency and the number of errors

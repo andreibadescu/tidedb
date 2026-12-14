@@ -2,7 +2,7 @@
 
 ## 1. Workspace and tooling
 
-- [x] 1.1 Create the Cargo workspace (`crates/tidekv-types`, `crates/tidekv-storage`, `crates/tidekv-node` with bin `tidekv-server`, `crates/tidekv-cli` with bin `tidekv`), `rust-toolchain.toml` (stable), `.gitignore`, `rustfmt.toml` and MIT/Apache-2.0 license files; verify `cargo build --workspace` succeeds
+- [x] 1.1 Create the Cargo workspace (`crates/tidedb-types`, `crates/tidedb-storage`, `crates/tidedb-node` with bin `tidedb-server`, `crates/tidedb-cli` with bin `tidedb`), `rust-toolchain.toml` (stable), `.gitignore`, `rustfmt.toml` and MIT/Apache-2.0 license files; verify `cargo build --workspace` succeeds
 - [x] 1.2 Add the pinned direct dependencies from design.md §11 to each crate and commit `Cargo.lock`; verify `cargo build --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` pass
 - [x] 1.3 Add `scripts/check-dep-age.sh` that checks every crate in `Cargo.lock` against the 7-day publish rule via the crates.io API, and pin back any transitive crate that fails; verify the script exits 0
 - [x] 1.4 Create `README.md` (project pitch, status, build/test commands) and `AGENTS.md` (build, test, lint and verification commands for future sessions); verify the commands listed in both run as written
@@ -23,17 +23,17 @@
 - [x] 3.5 Implement the atomic manifest, data-dir `LOCK`, memtable freeze/flush to SSTable with WAL segment deletion, and startup recovery (manifest load, orphan cleanup, WAL replay); verify tests for "data survives flush and restart", "crash after acknowledgement" (drop engine without flush, reopen) and "second process cannot open the same directory"
 - [x] 3.6 Implement the read path across memtables and SSTables, resolving by highest timestamp with bloom skipping and the `max_timestamp` early exit; verify unit tests that place older versions in newer files and still read the newest
 - [x] 3.7 Implement background size-tiered compaction with tombstone purge after `gc_grace` (only when no outside table may contain the key) and an optional keep-filter for cleanup; verify tests for "compaction keeps latest values", "expired tombstone is purged", "recent tombstone is kept" and "purge does not resurrect data in another table"
-- [x] 3.8 Expose the synchronous engine API (`put`, `get`, `delete`, `scan_range`, `flush`, `compact`, `close`) and add a model-based property test (random ops, flushes, compactions, reopen) against a `BTreeMap` model; verify `cargo test -p tidekv-storage` passes with at least 256 property cases
+- [x] 3.8 Expose the synchronous engine API (`put`, `get`, `delete`, `scan_range`, `flush`, `compact`, `close`) and add a model-based property test (random ops, flushes, compactions, reopen) against a `BTreeMap` model; verify `cargo test -p tidedb-storage` passes with at least 256 property cases
 - [x] 3.9 Add a storage micro-benchmark (example binary) printing writes/s and reads/s, and write the storage section of `docs/architecture.md` (LSM, WAL, fsync/group commit, SSTables, bloom filters, compaction, tombstones, crash recovery) in plain language; verify the benchmark runs and the doc matches the file layout implemented
 
 ## 4. Single-node server
 
-- [x] 4.1 Implement `Config` with clap derive (every setting has a flag, a `TIDEKV_` env var and a documented default) and `validate()`; verify unit tests for env config, flag-over-env precedence and `--replication-factor 0` failing with the setting name
+- [x] 4.1 Implement `Config` with clap derive (every setting has a flag, a `TIDEDB_` env var and a documented default) and `validate()`; verify unit tests for env config, flag-over-env precedence and `--replication-factor 0` failing with the setting name
 - [x] 4.2 Implement node identity in `node.json` (UUID node ID, cluster name, generation incremented per start) and the cluster-name mismatch check; verify tests for "restart keeps identity" and "wrong cluster" error naming both names
 - [x] 4.3 Implement structured logging (human default, `--log-format json` with top-level `timestamp`, `level`, `node_id`, `message`) and log startup, flushes and compactions; verify a process test that parses every stdout line of a JSON-mode node as JSON with those fields
 - [x] 4.4 Implement the client HTTP server: `PUT/GET/DELETE /v1/kv/{key}` against local storage, the JSON error envelope and status codes, `/health/live` and `/health/ready`; verify integration tests for successful put, existing and missing key, delete then get, invalid consistency, oversized values (`413`) and readiness during WAL replay
 - [x] 4.5 Implement graceful shutdown (readiness false, stop accepting, drain up to `drain_timeout`, cancel tasks, flush, exit 0) on SIGTERM/SIGINT; verify a process test that sends SIGTERM during writes and then checks exit code 0 and that every acknowledged write is readable after restart
-- [x] 4.6 Write `docs/operations.md` with the configuration reference (every flag, env var and default) and how to run a single node; verify every documented flag exists in `tidekv-server --help`
+- [x] 4.6 Write `docs/operations.md` with the configuration reference (every flag, env var and default) and how to run a single node; verify every documented flag exists in `tidedb-server --help`
 
 ## 5. Partitioning
 
@@ -83,16 +83,16 @@
 
 ## 11. Command-line client
 
-- [x] 11.1 Implement `tidekv` global options (`--node`, `TIDEKV_NODE`, default `http://127.0.0.1:7070`) and `put` (including `-` for stdin), `get` (raw stdout) and `delete` with `--consistency` and exit codes 0/1/2; verify process tests for the round trip, missing key (exit 2) and unreachable node (exit 1 with the address)
+- [x] 11.1 Implement `tidedb` global options (`--node`, `TIDEDB_NODE`, default `http://127.0.0.1:7070`) and `put` (including `-` for stdin), `get` (raw stdout) and `delete` with `--consistency` and exit codes 0/1/2; verify process tests for the round trip, missing key (exit 2) and unreachable node (exit 1 with the address)
 - [x] 11.2 Implement `cluster status` (table and `--json`), `cluster repair`, `cluster cleanup`, `cluster decommission` and `cluster remove <node-id>`; verify a process test for the status table against a 3-node cluster
-- [x] 11.3 Implement `bench` (ops, concurrency, value size, write ratio, consistency, multiple nodes) with hdrhistogram p50/p95/p99, throughput and error count; verify `tidekv bench --ops 10000 --concurrency 32 --write-ratio 1.0` against a local cluster prints those figures
+- [x] 11.3 Implement `bench` (ops, concurrency, value size, write ratio, consistency, multiple nodes) with hdrhistogram p50/p95/p99, throughput and error count; verify `tidedb bench --ops 10000 --concurrency 32 --write-ratio 1.0` against a local cluster prints those figures
 - [x] 11.4 Document the CLI in `README.md` with examples; verify every example command runs as written
 
 ## 12. End-to-end checks and showcase
 
 - [x] 12.1 Add `scripts/cluster.sh` (`up`, `down`, `kill <n>`, `restart <n>`, `status`, logs per node) for a 3-node local cluster from the release build; verify `up`, a put/get, `kill 3`, a quorum write, `restart 3` and a read from node 3 all work
 - [x] 12.2 Add the chaos test (concurrent quorum writers, random node kills/restarts, final repair, every acknowledged write readable at `quorum`) as an ignored test; verify `cargo test -- --ignored chaos` passes three runs in a row
-- [x] 12.3 Run the benchmarks (storage micro-benchmark and `tidekv bench` at `one`/`quorum`/`all` on the local cluster) and record the results with the machine spec in `docs/benchmarks.md`; verify the numbers come from this run
+- [x] 12.3 Run the benchmarks (storage micro-benchmark and `tidedb bench` at `one`/`quorum`/`all` on the local cluster) and record the results with the machine spec in `docs/benchmarks.md`; verify the numbers come from this run
 - [x] 12.4 Finish `README.md` with the architecture diagram, a 5-minute demo walkthrough (start cluster, write, kill a node, still read and write, restart, see hints and repair heal it), a design highlights list and links to the docs; verify the walkthrough runs end to end as written
 - [x] 12.5 Run the full verification (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `scripts/check-dep-age.sh`) and check every spec scenario has a covering test, recording the scenario-to-test map in `docs/testing.md`; verify all commands pass and no scenario is unmapped
 

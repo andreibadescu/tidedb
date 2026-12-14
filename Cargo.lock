@@ -1330,7 +1330,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tidekv-cli"
+name = "tidedb-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -1340,13 +1340,13 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "tidekv-node",
- "tidekv-types",
+ "tidedb-node",
+ "tidedb-types",
  "tokio",
 ]
 
 [[package]]
-name = "tidekv-node"
+name = "tidedb-node"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -1362,8 +1362,8 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
- "tidekv-storage",
- "tidekv-types",
+ "tidedb-storage",
+ "tidedb-types",
  "tokio",
  "tokio-util",
  "tracing",
@@ -1373,7 +1373,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tidekv-storage"
+name = "tidedb-storage"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
@@ -1384,13 +1384,13 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
- "tidekv-types",
+ "tidedb-types",
  "tracing",
  "xxhash-rust",
 ]
 
 [[package]]
-name = "tidekv-types"
+name = "tidedb-types"
 version = "0.1.0"
 dependencies = [
  "serde",

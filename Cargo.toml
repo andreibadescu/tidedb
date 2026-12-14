@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/tidekv-types", "crates/tidekv-storage", "crates/tidekv-node", "crates/tidekv-cli"]
+members = ["crates/tidedb-types", "crates/tidedb-storage", "crates/tidedb-node", "crates/tidedb-cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,9 +11,9 @@ license = "MIT OR Apache-2.0"
 # Every direct dependency is pinned with `=` to a version that was at least 7 days old when chosen.
 # scripts/check-dep-age.sh checks the whole Cargo.lock against the same rule.
 [workspace.dependencies]
-tidekv-types = { path = "crates/tidekv-types" }
-tidekv-storage = { path = "crates/tidekv-storage" }
-tidekv-node = { path = "crates/tidekv-node" }
+tidedb-types = { path = "crates/tidedb-types" }
+tidedb-storage = { path = "crates/tidedb-storage" }
+tidedb-node = { path = "crates/tidedb-node" }
 
 anyhow = "=1.0.105"
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "query", "tokio"] }

@@ -2,19 +2,19 @@
 
 ## Purpose
 
-Defines how a TideKV node process is configured, started, observed through its logs and stopped. Operators can run it the same way on a laptop, a VM or, later, a container platform.
+Defines how a TideDB node process is configured, started, observed through its logs and stopped. Operators can run it the same way on a laptop, a VM or, later, a container platform.
 
 ## Requirements
 
 ### Requirement: Configuration from flags and environment
-Every setting of `tidekv-server` SHALL be settable by a command-line flag and by a `TIDEKV_`-prefixed environment variable. Flags take precedence. The settings include node address, advertised address, data directory, cluster name, seeds, replication factor, virtual nodes and timeouts. Every setting SHALL have a documented default.
+Every setting of `tidedb-server` SHALL be settable by a command-line flag and by a `TIDEDB_`-prefixed environment variable. Flags take precedence. The settings include node address, advertised address, data directory, cluster name, seeds, replication factor, virtual nodes and timeouts. Every setting SHALL have a documented default.
 
 #### Scenario: Environment configuration
-- **WHEN** a node is started with `TIDEKV_LISTEN=0.0.0.0:7071` and no `--listen` flag
+- **WHEN** a node is started with `TIDEDB_LISTEN=0.0.0.0:7071` and no `--listen` flag
 - **THEN** the node listens on port 7071
 
 #### Scenario: Flag overrides environment
-- **WHEN** both `TIDEKV_LISTEN=0.0.0.0:7071` and `--listen 0.0.0.0:7072` are given
+- **WHEN** both `TIDEDB_LISTEN=0.0.0.0:7071` and `--listen 0.0.0.0:7072` are given
 - **THEN** the node listens on port 7072
 
 ### Requirement: Invalid configuration fails fast

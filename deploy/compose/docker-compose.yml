@@ -1,16 +1,16 @@
-# A complete local TideKV environment: a 3-node cluster, Prometheus (with the alert rules)
-# and Grafana (with the TideKV dashboard).
+# A complete local TideDB environment: a 3-node cluster, Prometheus (with the alert rules)
+# and Grafana (with the TideDB dashboard).
 #
 #   cd deploy/compose && docker compose up -d --build --wait
-#   tidekv cluster status                 # node 1 is on 127.0.0.1:7070 (nodes 2, 3: 7080, 7090)
+#   tidedb cluster status                 # node 1 is on 127.0.0.1:7070 (nodes 2, 3: 7080, 7090)
 #   open http://127.0.0.1:3000            # Grafana (anonymous viewer)  /  http://127.0.0.1:9090 Prometheus
 #   docker compose down -v                # stop and delete all data
 #
 # Ports are bound to 127.0.0.1 only.
-name: tidekv
+name: tidedb
 
-x-tidekv: &tidekv
-  image: ${TIDEKV_IMAGE:-tidekv:local}
+x-tidedb: &tidedb
+  image: ${TIDEDB_IMAGE:-tidedb:local}
   build:
     context: ../..
   restart: unless-stopped
@@ -19,41 +19,41 @@ x-tidekv: &tidekv
   security_opt: ["no-new-privileges:true"]
   cap_drop: [ALL]
 
-x-tidekv-env: &tidekv-env
-  TIDEKV_CLUSTER_NAME: tidekv
-  TIDEKV_SEEDS: tidekv-1:7071
-  TIDEKV_REPLICATION_FACTOR: "3"
+x-tidedb-env: &tidedb-env
+  TIDEDB_CLUSTER_NAME: tidedb
+  TIDEDB_SEEDS: tidedb-1:7071
+  TIDEDB_REPLICATION_FACTOR: "3"
 
 services:
-  tidekv-1:
-    <<: *tidekv
-    hostname: tidekv-1
+  tidedb-1:
+    <<: *tidedb
+    hostname: tidedb-1
     environment:
-      <<: *tidekv-env
-      TIDEKV_ADVERTISE: tidekv-1:7071
-      TIDEKV_ADVERTISE_CLIENT: 127.0.0.1:7070
+      <<: *tidedb-env
+      TIDEDB_ADVERTISE: tidedb-1:7071
+      TIDEDB_ADVERTISE_CLIENT: 127.0.0.1:7070
     ports: ["127.0.0.1:7070:7070"]
-    volumes: ["tidekv-1:/var/lib/tidekv"]
+    volumes: ["tidedb-1:/var/lib/tidedb"]
 
-  tidekv-2:
-    <<: *tidekv
-    hostname: tidekv-2
+  tidedb-2:
+    <<: *tidedb
+    hostname: tidedb-2
     environment:
-      <<: *tidekv-env
-      TIDEKV_ADVERTISE: tidekv-2:7071
-      TIDEKV_ADVERTISE_CLIENT: 127.0.0.1:7080
+      <<: *tidedb-env
+      TIDEDB_ADVERTISE: tidedb-2:7071
+      TIDEDB_ADVERTISE_CLIENT: 127.0.0.1:7080
     ports: ["127.0.0.1:7080:7070"]
-    volumes: ["tidekv-2:/var/lib/tidekv"]
+    volumes: ["tidedb-2:/var/lib/tidedb"]
 
-  tidekv-3:
-    <<: *tidekv
-    hostname: tidekv-3
+  tidedb-3:
+    <<: *tidedb
+    hostname: tidedb-3
     environment:
-      <<: *tidekv-env
-      TIDEKV_ADVERTISE: tidekv-3:7071
-      TIDEKV_ADVERTISE_CLIENT: 127.0.0.1:7090
+      <<: *tidedb-env
+      TIDEDB_ADVERTISE: tidedb-3:7071
+      TIDEDB_ADVERTISE_CLIENT: 127.0.0.1:7090
     ports: ["127.0.0.1:7090:7070"]
-    volumes: ["tidekv-3:/var/lib/tidekv"]
+    volumes: ["tidedb-3:/var/lib/tidedb"]
 
   prometheus:
     image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
@@ -77,7 +77,7 @@ services:
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
-      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/tidekv.json
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/tidedb.json
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       GF_NEWS_NEWS_FEED_ENABLED: "false"
@@ -93,7 +93,7 @@ services:
     restart: unless-stopped
 
 volumes:
-  tidekv-1:
-  tidekv-2:
-  tidekv-3:
+  tidedb-1:
+  tidedb-2:
+  tidedb-3:
   prometheus-data:

@@ -1,0 +1,270 @@
+//! Cluster membership: joining, gossip, failure detection and cluster status.
+
+mod common;
+
+use std::time::Duration;
+
+use common::cluster::TestCluster;
+use common::{Client, eventually, test_config};
+use tidedb_node::{RunningNode, StartOptions};
+
+const DEADLINE: Duration = Duration::from_secs(10);
+
+#[tokio::test]
+async fn three_nodes_form_a_cluster() {
+    let c = TestCluster::start(3).await;
+    for (i, _) in c.running() {
+        for j in 0..3 {
+            assert_eq!(
+                c.status_seen_by(i, j).as_deref(),
+                Some("up"),
+                "node {i} about node {j}"
+            );
+        }
+    }
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn members_are_discovered_indirectly_through_gossip() {
+    let mut c = TestCluster::start(2).await;
+    // C joins through B, and C cannot reach A: A can only learn about C from B.
+    let b_addr = c.configs[1].peer_listen.clone();
+    let a_addr = c.configs[0].peer_listen.clone();
+    let mut cfg = c.new_config();
+    cfg.seeds = vec![b_addr];
+    let transport = std::sync::Arc::new(tidedb_node::transport::Transport::new());
+    transport.block(&a_addr);
+    let opts = StartOptions {
+        transport: Some(transport),
+        ..Default::default()
+    };
+    let mut node = RunningNode::start(cfg, opts).await.unwrap();
+    node.wait_started().await.unwrap();
+    let c_id = node.node_id;
+    assert!(
+        eventually(DEADLINE, || async {
+            c.node(0)
+                .membership
+                .get(c_id)
+                .is_some_and(|m| m.status_str() == "up")
+        })
+        .await,
+        "A should learn about C through B"
+    );
+    node.shutdown().await.unwrap();
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn mismatched_replication_factor_is_refused() {
+    let mut c = TestCluster::start(1).await;
+    let mut cfg = c.new_config();
+    cfg.replication_factor = 2;
+    let mut node = RunningNode::start(cfg, StartOptions::default())
+        .await
+        .unwrap();
+    let err = node.wait_started().await.unwrap_err().to_string();
+    assert!(
+        err.contains("replication factor") && err.contains('3') && err.contains('2'),
+        "{err}"
+    );
+    node.shutdown().await.unwrap();
+    assert_eq!(
+        c.node(0).membership.snapshot().len(),
+        1,
+        "the refused node is not a member"
+    );
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_node_waits_for_an_unavailable_seed() {
+    let free = || {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .to_string()
+    };
+    let (seed_client, seed_peer) = (free(), free());
+    let dir_b = tempfile::tempdir().unwrap();
+    let mut cfg_b = test_config(dir_b.path());
+    cfg_b.seeds = vec![seed_peer.clone()];
+    let node_b = RunningNode::start(cfg_b, StartOptions::default())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !node_b.is_ready(),
+        "B must not be ready before it has joined"
+    );
+
+    let dir_a = tempfile::tempdir().unwrap();
+    let mut cfg_a = test_config(dir_a.path());
+    cfg_a.listen = seed_client;
+    cfg_a.peer_listen = seed_peer.clone();
+    cfg_a.seeds = vec![seed_peer];
+    let mut node_a = RunningNode::start(cfg_a, StartOptions::default())
+        .await
+        .unwrap();
+    node_a.wait_started().await.unwrap();
+    assert!(
+        eventually(DEADLINE, || async { node_b.is_ready() }).await,
+        "B joins once the seed is up"
+    );
+    let (a, b) = (node_a.node().unwrap(), node_b.node().unwrap());
+    assert!(
+        eventually(DEADLINE, || async {
+            a.membership
+                .get(node_b.node_id)
+                .is_some_and(|m| m.status_str() == "up")
+                && b.membership
+                    .get(node_a.node_id)
+                    .is_some_and(|m| m.status_str() == "up")
+        })
+        .await
+    );
+    node_b.shutdown().await.unwrap();
+    node_a.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn crashed_peer_is_marked_down_and_up_again_after_restart() {
+    let mut c = TestCluster::start(3).await;
+    let c_id = c.id(2);
+    c.crash(2).await;
+    assert!(
+        eventually(DEADLINE, || async {
+            c.status_seen_by(0, 2).as_deref() == Some("down")
+                && c.status_seen_by(1, 2).as_deref() == Some("down")
+        })
+        .await,
+        "A and B should mark C down"
+    );
+    assert!(
+        c.node(0).membership.current_ring().contains(c_id),
+        "a down node keeps its ring positions"
+    );
+    let status = c.client(0).get_path("/v1/cluster").await.json();
+    let member = status["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["node_id"] == c_id.to_string())
+        .unwrap();
+    assert_eq!(member["status"], "down");
+    assert!(member["ring_share"].as_f64().unwrap() > 0.0);
+
+    c.restart(2).await;
+    assert!(
+        c.wait_converged(DEADLINE).await,
+        "C should be up again everywhere"
+    );
+    assert_eq!(c.id(2), c_id);
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn restart_with_a_new_address_is_picked_up() {
+    let mut c = TestCluster::start(3).await;
+    c.stop(2).await;
+    let old = c.configs[2].peer_listen.clone();
+    c.restart_with(2, |cfg| {
+        cfg.listen = "127.0.0.1:0".into();
+        cfg.peer_listen = "127.0.0.1:0".into();
+    })
+    .await;
+    let new = c.configs[2].peer_listen.clone();
+    assert_ne!(old, new);
+    let id = c.id(2);
+    assert!(
+        eventually(DEADLINE, || async {
+            [0, 1]
+                .iter()
+                .all(|&o| c.node(o).membership.peer_addr(id).as_deref() == Some(new.as_str()))
+        })
+        .await,
+        "peers should use C's new address"
+    );
+    assert!(c.wait_converged(DEADLINE).await);
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn cluster_status_lists_all_members_with_shares_adding_up_to_100() {
+    let c = TestCluster::start(3).await;
+    for cfg in &c.configs {
+        let status = Client::new(&cfg.listen)
+            .get_path("/v1/cluster")
+            .await
+            .json();
+        assert_eq!(status["replication_factor"], 3);
+        let members = status["members"].as_array().unwrap();
+        assert_eq!(members.len(), 3);
+        assert!(
+            members
+                .iter()
+                .all(|m| m["status"] == "up" && m["positions"] == 128)
+        );
+        let total: f64 = members
+            .iter()
+            .map(|m| m["ring_share"].as_f64().unwrap())
+            .sum();
+        assert!((total - 100.0).abs() < 0.01, "{total}");
+    }
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn peer_api_round_trip_and_errors() {
+    use tidedb_node::protocol::{GOSSIP, GossipMsg, GossipReply};
+    use tidedb_node::transport::{PeerError, Transport};
+    let c = TestCluster::start(1).await;
+    let t = Transport::new();
+    let addr = c.configs[0].peer_listen.clone();
+    let timeout = Duration::from_secs(1);
+    let ok: GossipReply = t
+        .call(
+            &addr,
+            GOSSIP,
+            &GossipMsg {
+                cluster: "tidedb".into(),
+                members: vec![],
+            },
+            timeout,
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok.members.len(), 1);
+    assert_eq!(ok.members[0].id, c.id(0));
+    let wrong = t
+        .call::<_, GossipReply>(
+            &addr,
+            GOSSIP,
+            &GossipMsg {
+                cluster: "other".into(),
+                members: vec![],
+            },
+            timeout,
+        )
+        .await;
+    assert!(
+        matches!(&wrong, Err(PeerError::Remote(_, m)) if m.contains("cluster name mismatch")),
+        "{wrong:?}"
+    );
+    t.block(&addr);
+    let blocked = t
+        .call::<_, GossipReply>(
+            &addr,
+            GOSSIP,
+            &GossipMsg {
+                cluster: "tidedb".into(),
+                members: vec![],
+            },
+            timeout,
+        )
+        .await;
+    assert!(matches!(blocked, Err(PeerError::Unreachable(..))));
+    c.shutdown().await;
+}

@@ -1,76 +1,76 @@
-# Prometheus alert rules for TideKV. Each alert links to its runbook in docs/deployment.md.
+# Prometheus alert rules for TideDB. Each alert links to its runbook in docs/deployment.md.
 # Check with: promtool check rules deploy/prometheus/alerts.yml
 groups:
-  - name: tidekv
+  - name: tidedb
     rules:
-      - alert: TideKVNodeDown
-        expr: up{job=~".*tidekv.*"} == 0
+      - alert: TideDBNodeDown
+        expr: up{job=~".*tidedb.*"} == 0
         for: 1m
         labels:
           severity: critical
         annotations:
-          summary: "TideKV node {{ $labels.instance }} cannot be scraped"
+          summary: "TideDB node {{ $labels.instance }} cannot be scraped"
           description: "Prometheus has not reached {{ $labels.instance }} for 1 minute. With replication factor 3, one node down is tolerated at quorum; a second one is not."
-          runbook_url: "docs/deployment.md#runbook-tidekvnodedown"
+          runbook_url: "docs/deployment.md#runbook-tidedbnodedown"
 
-      - alert: TideKVMemberDown
-        expr: max(tidekv_cluster_members{status="down"}) > 0
+      - alert: TideDBMemberDown
+        expr: max(tidedb_cluster_members{status="down"}) > 0
         for: 2m
         labels:
           severity: warning
         annotations:
-          summary: "{{ $value }} TideKV member(s) seen as down by the cluster"
+          summary: "{{ $value }} TideDB member(s) seen as down by the cluster"
           description: "At least one node sees a peer as down (no heartbeat). Writes for it are kept as hints."
-          runbook_url: "docs/deployment.md#runbook-tidekvmemberdown"
+          runbook_url: "docs/deployment.md#runbook-tidedbmemberdown"
 
-      - alert: TideKVNotReady
-        expr: tidekv_ready == 0
+      - alert: TideDBNotReady
+        expr: tidedb_ready == 0
         for: 5m
         labels:
           severity: warning
         annotations:
-          summary: "TideKV node {{ $labels.instance }} has not been ready for 5 minutes"
+          summary: "TideDB node {{ $labels.instance }} has not been ready for 5 minutes"
           description: "The node is running but not serving: still recovering, waiting for a seed, or decommissioned."
-          runbook_url: "docs/deployment.md#runbook-tidekvnotready"
+          runbook_url: "docs/deployment.md#runbook-tidedbnotready"
 
-      - alert: TideKVHighErrorRate
+      - alert: TideDBHighErrorRate
         expr: |
-          sum(rate(tidekv_requests_total{status=~"insufficient_replicas|timeout|unavailable|internal"}[5m]))
-            / sum(rate(tidekv_requests_total[5m])) > 0.05
+          sum(rate(tidedb_requests_total{status=~"insufficient_replicas|timeout|unavailable|internal"}[5m]))
+            / sum(rate(tidedb_requests_total[5m])) > 0.05
         for: 5m
         labels:
           severity: critical
         annotations:
-          summary: "More than 5% of TideKV requests fail"
+          summary: "More than 5% of TideDB requests fail"
           description: "Server-side errors are {{ $value | humanizePercentage }} of requests (client errors such as not_found are excluded)."
-          runbook_url: "docs/deployment.md#runbook-tidekvhigherrorrate"
+          runbook_url: "docs/deployment.md#runbook-tidedbhigherrorrate"
 
-      - alert: TideKVHighLatency
+      - alert: TideDBHighLatency
         expr: |
-          histogram_quantile(0.99, sum by (le, op) (rate(tidekv_request_duration_seconds_bucket[5m]))) > 0.5
+          histogram_quantile(0.99, sum by (le, op) (rate(tidedb_request_duration_seconds_bucket[5m]))) > 0.5
         for: 10m
         labels:
           severity: warning
         annotations:
-          summary: "TideKV p99 {{ $labels.op }} latency is above 500 ms"
+          summary: "TideDB p99 {{ $labels.op }} latency is above 500 ms"
           description: "p99 latency for {{ $labels.op }} is {{ $value | humanizeDuration }}."
-          runbook_url: "docs/deployment.md#runbook-tidekvhighlatency"
+          runbook_url: "docs/deployment.md#runbook-tidedbhighlatency"
 
-      - alert: TideKVHintBacklog
-        expr: tidekv_hints_pending > 1000 and deriv(tidekv_hints_pending[15m]) > 0
+      - alert: TideDBHintBacklog
+        expr: tidedb_hints_pending > 1000 and deriv(tidedb_hints_pending[15m]) > 0
         for: 15m
         labels:
           severity: warning
         annotations:
           summary: "Hints are piling up on {{ $labels.instance }}"
           description: "{{ $value }} hints are waiting and the backlog keeps growing: a replica has been unreachable for a long time."
-          runbook_url: "docs/deployment.md#runbook-tidekvhintbacklog"
+          runbook_url: "docs/deployment.md#runbook-tidedbhintbacklog"
 
-      - alert: TideKVClockDrift
-        expr: increase(tidekv_clock_drift_warnings_total[10m]) > 0
+      - alert: TideDBClockDrift
+        expr: increase(tidedb_clock_drift_warnings_total[10m]) > 0
         labels:
           severity: warning
         annotations:
           summary: "{{ $labels.instance }} received timestamps far ahead of its clock"
           description: "Some node's clock is ahead by more than --max-clock-drift-ms. Last-write-wins depends on synchronized clocks."
-          runbook_url: "docs/deployment.md#runbook-tidekvclockdrift"
+          runbook_url: "docs/deployment.md#runbook-tidedbclockdrift"

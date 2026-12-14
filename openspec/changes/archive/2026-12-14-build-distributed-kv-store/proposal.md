@@ -4,7 +4,7 @@
 
 The owner needs a portfolio project that shows employers they can build, run and reason about a real distributed system. A Dynamo-style key-value database is a good fit. It is the design behind Amazon DynamoDB, Apache Cassandra and Riak. It has to handle the problems operators deal with every day: machines fail, networks split, disks lose power mid-write, and nodes join and leave. Building one in Rust shows systems skill, and later changes will add packaging and operations (Docker, Kubernetes, CI/CD, monitoring) to show DevOps skill on top of it.
 
-The working name of the database is **TideKV**.
+The working name of the database is **TideDB**.
 
 ## What Changes
 
@@ -20,8 +20,8 @@ This is a new project with no existing code. The change builds the whole databas
   - Read repair: a read that finds a stale replica fixes it.
   - Background anti-entropy: replicas compare data using Merkle trees and copy only the differences.
 - **HTTP API.** Clients use a simple HTTP API for put, get and delete, plus cluster status and health endpoints. Nodes talk to each other over a separate internal API.
-- **Command-line client.** The `tidekv` CLI reads and writes data, shows cluster status and runs a small load benchmark.
-- **Operations-ready node binary.** The `tidekv-server` binary takes configuration from flags and environment variables, writes structured logs and has liveness and readiness probes. It shuts down gracefully.
+- **Command-line client.** The `tidedb` CLI reads and writes data, shows cluster status and runs a small load benchmark.
+- **Operations-ready node binary.** The `tidedb-server` binary takes configuration from flags and environment variables, writes structured logs and has liveness and readiness probes. It shuts down gracefully.
 - **Tests and documentation.**
   - Unit tests for each component.
   - Multi-node integration tests that start real clusters, plus failure tests that kill and restart nodes.
@@ -42,7 +42,7 @@ Out of scope for this change (planned as later changes):
 - `replication`: how a coordinator node copies writes to N replicas and serves reads. Covers tunable consistency levels, timestamps and last-write-wins conflict resolution, hinted handoff and read repair.
 - `anti-entropy-repair`: background comparison of replicas with Merkle trees, copying of missing or stale data, and removal of expired tombstones.
 - `client-api`: the public HTTP API for key-value operations, cluster status and health probes.
-- `cli-client`: the `tidekv` command-line tool for data operations, cluster inspection and benchmarking.
+- `cli-client`: the `tidedb` command-line tool for data operations, cluster inspection and benchmarking.
 - `node-runtime`: node configuration, startup, structured logging and graceful shutdown.
 
 ### Modified Capabilities
@@ -52,8 +52,8 @@ None. This is a new project.
 
 - **Code:** a new Cargo workspace with these crates:
   - a storage library
-  - a node library and the `tidekv-server` binary
-  - the `tidekv` CLI binary
+  - a node library and the `tidedb-server` binary
+  - the `tidedb` CLI binary
 - **APIs:** a new public HTTP API (client-facing) and a new internal HTTP API (node to node).
 - **Dependencies:** the Rust async runtime and web stack (tokio, axum, reqwest), serialization (serde, JSON, postcard), hashing and checksums, CLI parsing, and tracing for logs. All are pinned to versions published at least 7 days ago.
 - **Systems:** none yet. The database runs as local processes. Container and cluster deployment comes in later changes.

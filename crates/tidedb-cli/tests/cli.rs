@@ -1,0 +1,290 @@
+//! Runs the real `tidedb` binary against in-process TideDB nodes.
+
+use std::process::Stdio;
+use std::time::Duration;
+
+use tidedb_node::config::WalSync;
+use tidedb_node::{Config, RunningNode, StartOptions};
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
+
+const BIN: &str = env!("CARGO_BIN_EXE_tidedb");
+
+struct Cluster {
+    nodes: Vec<RunningNode>,
+    _dirs: Vec<tempfile::TempDir>,
+}
+
+impl Cluster {
+    async fn start(n: usize) -> Self {
+        let mut nodes: Vec<RunningNode> = Vec::new();
+        let mut dirs = Vec::new();
+        for _ in 0..n {
+            let dir = tempfile::tempdir().unwrap();
+            let mut c = Config::with_data_dir(dir.path());
+            c.listen = "127.0.0.1:0".into();
+            c.peer_listen = "127.0.0.1:0".into();
+            c.wal_sync = WalSync::Interval;
+            c.unsafe_no_fsync = true;
+            c.gossip_interval_ms = 50;
+            c.failure_timeout_ms = 600;
+            c.repair_interval_secs = 0;
+            if let Some(first) = nodes.first() {
+                c.seeds = vec![first.advertise.clone()];
+            }
+            let mut node = RunningNode::start(c, StartOptions::default())
+                .await
+                .unwrap();
+            node.wait_started().await.unwrap();
+            nodes.push(node);
+            dirs.push(dir);
+        }
+        let cluster = Cluster { nodes, _dirs: dirs };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !cluster.converged() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "cluster did not converge"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        cluster
+    }
+
+    fn converged(&self) -> bool {
+        self.nodes.iter().all(|n| {
+            let view = n.node().unwrap().membership.view();
+            view.len() == self.nodes.len() && view.iter().all(|m| m.status_str() == "up")
+        })
+    }
+
+    fn addr(&self, i: usize) -> String {
+        format!("http://{}", self.nodes[i].client_addr)
+    }
+
+    async fn shutdown(self) {
+        for n in self.nodes {
+            n.shutdown().await.unwrap();
+        }
+    }
+}
+
+struct Out {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+async fn tidedb(node: &str, args: &[&str], stdin: Option<&[u8]>) -> Out {
+    let mut cmd = Command::new(BIN);
+    cmd.arg("--node")
+        .arg(node)
+        .args(args)
+        .env_remove("TIDEDB_NODE");
+    cmd.stdin(if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    if let Some(data) = stdin {
+        let mut pipe = child.stdin.take().unwrap();
+        pipe.write_all(data).await.unwrap();
+        drop(pipe);
+    }
+    let out = child.wait_with_output().await.unwrap();
+    Out {
+        code: out.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
+#[tokio::test]
+async fn put_get_delete_round_trip() {
+    let c = Cluster::start(1).await;
+    let node = c.addr(0);
+    let put = tidedb(&node, &["put", "greeting", "hello"], None).await;
+    assert_eq!(put.code, 0, "{}", put.stderr);
+    let get = tidedb(&node, &["get", "greeting"], None).await;
+    assert_eq!((get.code, get.stdout.as_str()), (0, "hello"));
+    let put = tidedb(
+        &node,
+        &["put", "from-stdin", "-", "--consistency", "all"],
+        Some(b"piped\nvalue"),
+    )
+    .await;
+    assert_eq!(put.code, 0, "{}", put.stderr);
+    assert_eq!(
+        tidedb(&node, &["get", "from-stdin"], None).await.stdout,
+        "piped\nvalue"
+    );
+    assert_eq!(tidedb(&node, &["delete", "greeting"], None).await.code, 0);
+    assert_eq!(tidedb(&node, &["get", "greeting"], None).await.code, 2);
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn missing_key_exits_with_code_2() {
+    let c = Cluster::start(1).await;
+    let out = tidedb(&c.addr(0), &["get", "nothing-here"], None).await;
+    assert_eq!(out.code, 2);
+    assert!(out.stderr.contains("not found"), "{}", out.stderr);
+    assert!(out.stdout.is_empty());
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn unreachable_node_exits_with_code_1_and_names_the_address() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let addr = format!("http://127.0.0.1:{port}");
+    let out = tidedb(&addr, &["get", "k"], None).await;
+    assert_eq!(out.code, 1);
+    assert!(out.stderr.contains(&addr), "{}", out.stderr);
+}
+
+#[tokio::test]
+async fn invalid_consistency_is_an_error() {
+    let c = Cluster::start(1).await;
+    let out = tidedb(&c.addr(0), &["put", "k", "v", "-c", "two"], None).await;
+    assert_eq!(out.code, 1);
+    assert!(
+        out.stderr.contains("invalid_request") && out.stderr.contains("one, quorum, all"),
+        "{}",
+        out.stderr
+    );
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn cluster_status_shows_one_row_per_node() {
+    let c = Cluster::start(3).await;
+    let out = tidedb(&c.addr(1), &["cluster", "status"], None).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    assert!(lines[0].contains("replication factor 3"), "{}", out.stdout);
+    let header = lines.iter().position(|l| l.contains("NODE ID")).unwrap();
+    for col in ["NODE ID", "ADDRESS", "STATUS", "OWNS"] {
+        assert!(lines[header].contains(col), "{}", lines[header]);
+    }
+    let rows: Vec<&&str> = lines[header + 1..]
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    assert_eq!(rows.len(), 3, "{}", out.stdout);
+    assert!(rows.iter().all(|r| r.contains(" up ")), "{}", out.stdout);
+    assert_eq!(
+        rows.iter().filter(|r| r.starts_with('*')).count(),
+        1,
+        "the answering node is marked"
+    );
+    let json = tidedb(&c.addr(1), &["cluster", "status", "--json"], None).await;
+    let v: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(v["members"].as_array().unwrap().len(), 3);
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn cluster_repair_and_cleanup_report_results() {
+    let c = Cluster::start(3).await;
+    let node = c.addr(0);
+    tidedb(&node, &["put", "k", "v"], None).await;
+    let repair = tidedb(&node, &["cluster", "repair"], None).await;
+    assert_eq!(repair.code, 0, "{}", repair.stderr);
+    assert!(
+        repair.stdout.contains("ranges compared") && repair.stdout.contains("0 errors"),
+        "{}",
+        repair.stdout
+    );
+    let cleanup = tidedb(&node, &["cluster", "cleanup"], None).await;
+    assert_eq!(cleanup.code, 0, "{}", cleanup.stderr);
+    assert!(
+        cleanup.stdout.contains("records removed"),
+        "{}",
+        cleanup.stdout
+    );
+    let id = c.nodes[2].node_id.to_string();
+    let remove = tidedb(&node, &["cluster", "remove", &id], None).await;
+    assert_eq!(remove.code, 1, "removing a live node is refused");
+    assert!(remove.stderr.contains("Decommission"), "{}", remove.stderr);
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn bench_reports_throughput_latency_and_errors() {
+    let c = Cluster::start(3).await;
+    let nodes = format!("{},{},{}", c.addr(0), c.addr(1), c.addr(2));
+    let out = tidedb(
+        &c.addr(0),
+        &[
+            "bench",
+            "--ops",
+            "10000",
+            "--concurrency",
+            "32",
+            "--write-ratio",
+            "1.0",
+            "--nodes",
+            &nodes,
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    for expected in [
+        "ops/s",
+        "p50",
+        "p95",
+        "p99",
+        "10000 writes",
+        "errors:     0",
+    ] {
+        assert!(
+            out.stdout.contains(expected),
+            "missing {expected:?} in:\n{}",
+            out.stdout
+        );
+    }
+    let mixed = tidedb(
+        &c.addr(0),
+        &[
+            "bench",
+            "--ops",
+            "2000",
+            "--write-ratio",
+            "0.5",
+            "--keys",
+            "100",
+        ],
+        None,
+    )
+    .await;
+    assert!(mixed.stdout.contains("errors:     0"), "{}", mixed.stdout);
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn health_reports_ready_or_fails() {
+    let c = Cluster::start(1).await;
+    let out = tidedb(&c.addr(0), &["health"], None).await;
+    assert_eq!(
+        (out.code, out.stdout.trim()),
+        (0, "ready"),
+        "{}",
+        out.stderr
+    );
+    c.shutdown().await;
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let out = tidedb(&format!("127.0.0.1:{port}"), &["health"], None).await;
+    assert_eq!(out.code, 1);
+}

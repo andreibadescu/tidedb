@@ -14,11 +14,11 @@ The public HTTP interface that applications, operators and the CLI use to read a
 - **THEN** the response is `200` with JSON `{"key":"user:1","timestamp":"<hlc>","acks":<n>}`
 
 ### Requirement: Get a value
-`GET /v1/kv/{key}` SHALL return `200` with the raw value as an `application/octet-stream` body and the timestamp in the `X-TideKV-Timestamp` header. It SHALL return `404` if the key does not exist or is deleted. It SHALL take the same `consistency` parameter.
+`GET /v1/kv/{key}` SHALL return `200` with the raw value as an `application/octet-stream` body and the timestamp in the `X-TideDB-Timestamp` header. It SHALL return `404` if the key does not exist or is deleted. It SHALL take the same `consistency` parameter.
 
 #### Scenario: Existing key
 - **WHEN** a client gets a key that holds `alice`
-- **THEN** the response is `200` with body `alice` and an `X-TideKV-Timestamp` header
+- **THEN** the response is `200` with body `alice` and an `X-TideDB-Timestamp` header
 
 #### Scenario: Missing key
 - **WHEN** a client gets a key that was never written

@@ -1,7 +1,7 @@
-# TideKV container image.
+# TideDB container image.
 #
-#   docker build -t tidekv .
-#   docker run -e TIDEKV_ADVERTISE=<host>:7071 -p 7070:7070 -v tidekv-data:/var/lib/tidekv tidekv
+#   docker build -t tidedb .
+#   docker run -e TIDEDB_ADVERTISE=<host>:7071 -p 7070:7070 -v tidedb-data:/var/lib/tidedb tidedb
 #
 # Two stages: the first compiles the release binaries with the pinned toolchain and locked
 # dependencies; the second contains only the binaries on a slim Debian base, running as a
@@ -20,16 +20,16 @@ ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS} \
 WORKDIR /src
 COPY . .
 # Cache mounts keep the cargo registry and compiled dependencies between builds, so a code
-# change only recompiles TideKV itself.
+# change only recompiles TideDB itself.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
-    cargo build --release --locked -p tidekv-node -p tidekv-cli \
+    cargo build --release --locked -p tidedb-node -p tidedb-cli \
  && mkdir /out \
- && cp target/release/tidekv-server target/release/tidekv /out/
+ && cp target/release/tidedb-server target/release/tidedb /out/
 
 FROM ${RUNTIME_IMAGE}
 ARG VERSION=0.1.0
-LABEL org.opencontainers.image.title="TideKV" \
+LABEL org.opencontainers.image.title="TideDB" \
       org.opencontainers.image.description="A distributed, Dynamo-style key-value database written in Rust" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0"
@@ -39,23 +39,23 @@ RUN apt-get update \
  && apt-get upgrade -y --no-install-recommends \
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/*
-RUN groupadd --system --gid 10001 tidekv \
- && useradd --system --uid 10001 --gid 10001 --home-dir /var/lib/tidekv --no-create-home \
-        --shell /usr/sbin/nologin tidekv \
- && mkdir -p /var/lib/tidekv \
- && chown 10001:10001 /var/lib/tidekv
+RUN groupadd --system --gid 10001 tidedb \
+ && useradd --system --uid 10001 --gid 10001 --home-dir /var/lib/tidedb --no-create-home \
+        --shell /usr/sbin/nologin tidedb \
+ && mkdir -p /var/lib/tidedb \
+ && chown 10001:10001 /var/lib/tidedb
 COPY --from=build /out/ /usr/local/bin/
-# Listen on all interfaces inside the container. TIDEKV_ADVERTISE has no default on purpose:
+# Listen on all interfaces inside the container. TIDEDB_ADVERTISE has no default on purpose:
 # the node refuses to start without it rather than advertise an address peers cannot reach.
-ENV TIDEKV_DATA_DIR=/var/lib/tidekv \
-    TIDEKV_LISTEN=0.0.0.0:7070 \
-    TIDEKV_PEER_LISTEN=0.0.0.0:7071 \
-    TIDEKV_LOG_FORMAT=json
+ENV TIDEDB_DATA_DIR=/var/lib/tidedb \
+    TIDEDB_LISTEN=0.0.0.0:7070 \
+    TIDEDB_PEER_LISTEN=0.0.0.0:7071 \
+    TIDEDB_LOG_FORMAT=json
 USER 10001:10001
-WORKDIR /var/lib/tidekv
-VOLUME ["/var/lib/tidekv"]
+WORKDIR /var/lib/tidedb
+VOLUME ["/var/lib/tidedb"]
 EXPOSE 7070 7071
 HEALTHCHECK --interval=5s --timeout=3s --start-period=30s --retries=3 \
-    CMD ["tidekv", "--node", "127.0.0.1:7070", "--timeout-ms", "2000", "health"]
+    CMD ["tidedb", "--node", "127.0.0.1:7070", "--timeout-ms", "2000", "health"]
 STOPSIGNAL SIGTERM
-ENTRYPOINT ["tidekv-server"]
+ENTRYPOINT ["tidedb-server"]

@@ -33,7 +33,7 @@ for name, ver in pkgs:
     key = f"{name}@{ver}"
     if key not in cache:
         req = urllib.request.Request(f"https://crates.io/api/v1/crates/{name}/{ver}",
-                                     headers={"User-Agent": "tidekv-dep-age-check"})
+                                     headers={"User-Agent": "tidedb-dep-age-check"})
         with urllib.request.urlopen(req, timeout=30) as r:
             cache[key] = json.load(r)["version"]["created_at"]
         json.dump(cache, open(cache_path, "w"), indent=0, sort_keys=True)

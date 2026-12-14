@@ -21,7 +21,7 @@ pessimistic.
 ## Storage engine (one node, no network)
 
 ```bash
-cargo run --release -p tidekv-storage --example storage_bench -- --records N --threads T --sync MODE
+cargo run --release -p tidedb-storage --example storage_bench -- --records N --threads T --sync MODE
 ```
 
 Values are 100 bytes. Reads are random keys from the written set.
@@ -49,7 +49,7 @@ Values are 100 bytes. Reads are random keys from the written set.
 
 ```bash
 scripts/cluster.sh up
-tidekv bench --ops 20000 --concurrency 64 --write-ratio 1.0 --keys 10000 -c quorum \
+tidedb bench --ops 20000 --concurrency 64 --write-ratio 1.0 --keys 10000 -c quorum \
   --nodes 127.0.0.1:7070,127.0.0.1:7080,127.0.0.1:7090
 ```
 
@@ -95,9 +95,9 @@ keys, 64 concurrent clients.
 
 ```bash
 cargo build --release
-cargo run --release -p tidekv-storage --example storage_bench -- --records 500000 --sync interval
-scripts/cluster.sh up            # or: TIDEKV_EXTRA_ARGS="--wal-sync interval" scripts/cluster.sh up
-target/release/tidekv bench --ops 50000 --concurrency 64 --write-ratio 0.5 \
+cargo run --release -p tidedb-storage --example storage_bench -- --records 500000 --sync interval
+scripts/cluster.sh up            # or: TIDEDB_EXTRA_ARGS="--wal-sync interval" scripts/cluster.sh up
+target/release/tidedb bench --ops 50000 --concurrency 64 --write-ratio 0.5 \
   --nodes 127.0.0.1:7070,127.0.0.1:7080,127.0.0.1:7090
 scripts/cluster.sh clean
 ```

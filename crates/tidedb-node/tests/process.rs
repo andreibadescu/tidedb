@@ -1,0 +1,298 @@
+//! Tests that run the real `tidedb-server` binary: configuration, logs, exit codes and
+//! graceful shutdown on SIGTERM.
+
+mod common;
+
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use common::{Client, eventually};
+
+const BIN: &str = env!("CARGO_BIN_EXE_tidedb-server");
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+struct Server {
+    child: Child,
+    client: Client,
+}
+
+fn spawn(data_dir: &Path, extra: &[&str], env: &[(&str, String)]) -> (Child, u16) {
+    let port = free_port();
+    let peer = free_port();
+    let mut cmd = Command::new(BIN);
+    cmd.arg("--data-dir")
+        .arg(data_dir)
+        .args(["--peer-listen", &format!("127.0.0.1:{peer}")]);
+    if !env.iter().any(|(k, _)| *k == "TIDEDB_LISTEN") && !extra.contains(&"--listen") {
+        cmd.args(["--listen", &format!("127.0.0.1:{port}")]);
+    }
+    cmd.args(extra)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start tidedb-server");
+    (child, port)
+}
+
+async fn start(data_dir: &Path, extra: &[&str]) -> Server {
+    let (child, port) = spawn(data_dir, extra, &[]);
+    let client = Client::new(format!("127.0.0.1:{port}"));
+    let c = client.clone();
+    assert!(
+        eventually(Duration::from_secs(10), || {
+            let c = c.clone();
+            async move {
+                c.try_get_path("/health/ready")
+                    .await
+                    .is_some_and(|r| r.status == 200)
+            }
+        })
+        .await,
+        "server did not become ready"
+    );
+    Server { child, client }
+}
+
+fn sigterm(child: &Child) {
+    let status = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+fn wait_exit(child: &mut Child, timeout: Duration) -> std::process::ExitStatus {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "process did not exit in {timeout:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[tokio::test]
+async fn invalid_replication_factor_fails_fast() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Command::new(BIN)
+        .arg("--data-dir")
+        .arg(dir.path())
+        .args(["--replication-factor", "0"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("replication-factor"), "{stderr}");
+}
+
+#[tokio::test]
+async fn wrong_cluster_name_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = start(dir.path(), &["--cluster-name", "prod"]).await;
+    sigterm(&s.child);
+    assert!(wait_exit(&mut s.child, Duration::from_secs(15)).success());
+    let (child, _) = spawn(dir.path(), &["--cluster-name", "staging"], &[]);
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("'prod'") && stderr.contains("'staging'"),
+        "{stderr}"
+    );
+}
+
+#[tokio::test]
+async fn environment_configures_listen_address_and_flag_overrides_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let env_port = free_port();
+    let (mut child, _) = spawn(
+        dir.path(),
+        &[],
+        &[("TIDEDB_LISTEN", format!("127.0.0.1:{env_port}"))],
+    );
+    let c = Client::new(format!("127.0.0.1:{env_port}"));
+    assert!(
+        eventually(Duration::from_secs(10), || async {
+            c.try_get_path("/health/live").await.is_some()
+        })
+        .await,
+        "node should listen on the TIDEDB_LISTEN port"
+    );
+    sigterm(&child);
+    assert!(wait_exit(&mut child, Duration::from_secs(15)).success());
+
+    let flag_port = free_port();
+    let (mut child, _) = spawn(
+        dir.path(),
+        &["--listen", &format!("127.0.0.1:{flag_port}")],
+        &[("TIDEDB_LISTEN", format!("127.0.0.1:{env_port}"))],
+    );
+    let c = Client::new(format!("127.0.0.1:{flag_port}"));
+    assert!(
+        eventually(Duration::from_secs(10), || async {
+            c.try_get_path("/health/live").await.is_some()
+        })
+        .await,
+        "the --listen flag should win over TIDEDB_LISTEN"
+    );
+    assert!(
+        Client::new(format!("127.0.0.1:{env_port}"))
+            .try_get_path("/health/live")
+            .await
+            .is_none()
+    );
+    sigterm(&child);
+    assert!(wait_exit(&mut child, Duration::from_secs(15)).success());
+}
+
+#[tokio::test]
+async fn json_logs_have_the_required_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = start(
+        dir.path(),
+        &["--log-format", "json", "--memtable-bytes", "65536"],
+    )
+    .await;
+    for i in 0..500 {
+        s.client
+            .put(&format!("key-{i}"), vec![b'x'; 200], None)
+            .await;
+    }
+    sigterm(&s.child);
+    let status = wait_exit(&mut s.child, Duration::from_secs(15));
+    assert!(status.success());
+    let stdout = BufReader::new(s.child.stdout.take().unwrap());
+    let mut lines = 0;
+    let mut messages = Vec::new();
+    for line in stdout.lines() {
+        let line = line.unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}"));
+        for field in ["timestamp", "level", "node_id", "message"] {
+            assert!(
+                v.get(field).is_some_and(|f| f.is_string()),
+                "missing {field}: {line}"
+            );
+        }
+        messages.push(v["message"].as_str().unwrap().to_string());
+        lines += 1;
+    }
+    assert!(lines >= 3, "expected several log lines, got {lines}");
+    for expected in [
+        "TideDB node starting",
+        "node is ready",
+        "flushed memtable to SSTable",
+        "shutdown complete",
+    ] {
+        assert!(
+            messages.iter().any(|m| m.contains(expected)),
+            "no log line contains {expected:?}: {messages:#?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn sigterm_during_writes_loses_no_acknowledged_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = start(dir.path(), &[]).await;
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut writers = Vec::new();
+    for w in 0..8 {
+        let c = s.client.clone();
+        let stop = stop.clone();
+        writers.push(tokio::spawn(async move {
+            let mut acked = Vec::new();
+            let mut i = 0;
+            while !stop.load(Ordering::SeqCst) {
+                let key = format!("w{w}-{i}");
+                match c.try_put(&key, key.clone(), None).await {
+                    Some(r) if r.status == 200 => acked.push(key),
+                    Some(_) => {}
+                    None => break, // connection refused: the server has stopped listening
+                }
+                i += 1;
+            }
+            acked
+        }));
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    sigterm(&s.child);
+    let status = tokio::task::spawn_blocking(move || {
+        let status = wait_exit(&mut s.child, Duration::from_secs(20));
+        (status, s)
+    })
+    .await
+    .unwrap();
+    stop.store(true, Ordering::SeqCst);
+    let mut acked = Vec::new();
+    for w in writers {
+        acked.extend(w.await.unwrap());
+    }
+    assert_eq!(status.0.code(), Some(0), "exit code");
+    assert!(
+        acked.len() > 50,
+        "only {} writes were acknowledged",
+        acked.len()
+    );
+
+    let mut s = start(dir.path(), &[]).await;
+    for key in &acked {
+        let r = s.client.get(key, None).await;
+        assert_eq!(
+            r.status, 200,
+            "acknowledged write {key} is missing after restart"
+        );
+        assert_eq!(r.body, key.as_bytes());
+    }
+    sigterm(&s.child);
+    assert!(wait_exit(&mut s.child, Duration::from_secs(15)).success());
+}
+
+#[test]
+fn configuration_reference_matches_the_binary() {
+    let help = String::from_utf8(Command::new(BIN).arg("--help").output().unwrap().stdout).unwrap();
+    let doc = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/operations.md"
+    ))
+    .unwrap();
+    let flags = |text: &str, prefix: &str| -> std::collections::BTreeSet<String> {
+        text.lines()
+            .filter_map(|l| l.trim_start().strip_prefix(prefix))
+            .filter_map(|rest| {
+                rest.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+                    .next()
+                    .map(str::to_string)
+            })
+            .filter(|f| !f.is_empty() && f != "help" && f != "version")
+            .collect()
+    };
+    let in_help = flags(&help, "--");
+    let in_doc = flags(&doc, "| `--");
+    assert!(in_help.len() > 20, "{in_help:?}");
+    assert_eq!(
+        in_doc, in_help,
+        "docs/operations.md and `tidedb-server --help` disagree"
+    );
+}

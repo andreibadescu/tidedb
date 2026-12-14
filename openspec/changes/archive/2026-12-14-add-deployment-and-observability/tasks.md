@@ -2,7 +2,7 @@
 
 ## 1. Metrics
 
-- [x] 1.1 Add a `metrics` module (counters, labelled counters, fixed-bucket histograms, text exposition 0.0.4) with unit tests for rendering and bucket counting; verify `cargo test -p tidekv-node --lib metrics` passes
+- [x] 1.1 Add a `metrics` module (counters, labelled counters, fixed-bucket histograms, text exposition 0.0.4) with unit tests for rendering and bucket counting; verify `cargo test -p tidedb-node --lib metrics` passes
 - [x] 1.2 Add `disk_bytes` to the storage engine stats; verify an engine unit test checks it grows after a flush
 - [x] 1.3 Record request, replica, hint, read-repair, repair, gossip and clock-drift metrics and serve `GET /metrics` (gauges for members, ring share, readiness, storage and pending hints computed at scrape time); verify an integration test covers the "requests are counted by outcome", "hints are visible", "a down peer is visible", "flushes are counted" and "scrape during startup" scenarios
 - [x] 1.4 Validate real `/metrics` output with `promtool check metrics` from the pinned Prometheus image; verify it reports no problems
@@ -11,23 +11,23 @@
 ## 2. Decommissioned node and CLI health command
 
 - [x] 2.1 Persist `decommissioned` in `node.json` on leave and keep a restarted decommissioned node idle (live 200, ready 503, warning logged, no join); verify an integration test for the "decommissioned node restarted" scenario
-- [x] 2.2 Add `tidekv health` (prints `ready`/`not ready`, exit 0/1); verify CLI process tests for a ready node and an unreachable node
+- [x] 2.2 Add `tidedb health` (prints `ready`/`not ready`, exit 0/1); verify CLI process tests for a ready node and an unreachable node
 
 ## 3. Container image
 
-- [x] 3.1 Add `Dockerfile` (multi-stage, digest-pinned bases, cache mounts, non-root UID 10001, env defaults, volume, health check, OCI labels) and `.dockerignore`; verify `docker build -t tidekv:local .` succeeds and the image is under 150 MB
-- [x] 3.2 Verify the image behaviour: starts as UID 10001 with `--read-only` and a volume, becomes `healthy`, fails clearly without `TIDEKV_ADVERTISE`, and keeps data across `docker stop` (exit 0) and a new container; record the commands and results in `docs/deployment.md`
+- [x] 3.1 Add `Dockerfile` (multi-stage, digest-pinned bases, cache mounts, non-root UID 10001, env defaults, volume, health check, OCI labels) and `.dockerignore`; verify `docker build -t tidedb:local .` succeeds and the image is under 150 MB
+- [x] 3.2 Verify the image behaviour: starts as UID 10001 with `--read-only` and a volume, becomes `healthy`, fails clearly without `TIDEDB_ADVERTISE`, and keeps data across `docker stop` (exit 0) and a new container; record the commands and results in `docs/deployment.md`
 
 ## 4. Local stack and monitoring
 
 - [x] 4.1 Add Prometheus alert rules (`deploy/prometheus/alerts.yml`) with severity, summary and runbook links; verify `promtool check rules` passes
 - [x] 4.2 Add the Grafana dashboard JSON and provisioning files; verify every metric used in its queries appears in a real `/metrics` scrape
 - [x] 4.3 Add `deploy/compose/docker-compose.yml` (3 nodes, Prometheus, Grafana, named volumes, host ports 7070/7080/7090/9090/3000); verify `docker compose up -d --wait` gives 3 healthy nodes, 3 members up, 3 Prometheus targets up, rules loaded and the dashboard served by Grafana's API
-- [x] 4.4 Verify the failure demo: stop `tidekv-2`, write at quorum successfully, see the target down and `TideKVNodeDown` firing; then restart it and tear the stack down
+- [x] 4.4 Verify the failure demo: stop `tidedb-2`, write at quorum successfully, see the target down and `TideDBNodeDown` firing; then restart it and tear the stack down
 
 ## 5. Helm chart
 
-- [x] 5.1 Create the chart (`deploy/helm/tidekv`: StatefulSet, client Service, headless peer Service with `publishNotReadyAddresses`, PDB, optional NetworkPolicy, ServiceMonitor and PrometheusRule, NOTES, `helm test` pod) with documented values; verify `helm lint --strict` passes and rendering with all options enabled shows the hardened security context and optional resources
+- [x] 5.1 Create the chart (`deploy/helm/tidedb`: StatefulSet, client Service, headless peer Service with `publishNotReadyAddresses`, PDB, optional NetworkPolicy, ServiceMonitor and PrometheusRule, NOTES, `helm test` pod) with documented values; verify `helm lint --strict` passes and rendering with all options enabled shows the hardened security context and optional resources
 - [x] 5.2 Add `scripts/k8s-scale-down.sh` (decommission highest pods, wait for `left`, scale the StatefulSet); verify it during the end-to-end test
 
 ## 6. Kubernetes end-to-end test

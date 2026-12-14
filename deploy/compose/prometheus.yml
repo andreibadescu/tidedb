@@ -4,6 +4,6 @@ global:
 rule_files:
   - /etc/prometheus/alerts.yml
 scrape_configs:
-  - job_name: tidekv
+  - job_name: tidedb
     static_configs:
-      - targets: [tidekv-1:7070, tidekv-2:7070, tidekv-3:7070]
+      - targets: [tidedb-1:7070, tidedb-2:7070, tidedb-3:7070]

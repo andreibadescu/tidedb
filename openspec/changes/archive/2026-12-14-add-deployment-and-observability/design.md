@@ -5,7 +5,7 @@
 The database is complete and specified in `openspec/specs/`. Most of what Kubernetes and
 Prometheus need is already there:
 
-- every setting is a flag or a `TIDEKV_*` environment variable
+- every setting is a flag or a `TIDEDB_*` environment variable
 - separate client (7070) and peer (7071) ports
 - liveness and readiness probes
 - JSON logs
@@ -64,23 +64,23 @@ Constraints:
   downloads nothing. It runs `cargo build --release --locked` with BuildKit cache mounts for
   the cargo registry and `target/`, so rebuilds only compile what changed. Locally the cache
   mounts persist. In CI, buildx uses the GitHub Actions cache.
-- **Runtime stage:** `debian:trixie-<date>-slim` with a `tidekv` user (UID/GID 10001) and
-  `/var/lib/tidekv` as the volume.
+- **Runtime stage:** `debian:trixie-<date>-slim` with a `tidedb` user (UID/GID 10001) and
+  `/var/lib/tidedb` as the volume.
 - **Why not distroless?** It would be smaller and has no shell, but its images report a build
   date of 1970, so the 7-day rule cannot be checked. Debian's dated tags can be checked. Both
   are pinned by digest. A shell in the image also helps debugging.
-- **Health check:** `tidekv --node 127.0.0.1:7070 health`. The image already ships the CLI, so
+- **Health check:** `tidedb --node 127.0.0.1:7070 health`. The image already ships the CLI, so
   it needs no `curl`. Kubernetes ignores Docker health checks and uses its own probes.
-- **Defaults:** `TIDEKV_LISTEN=0.0.0.0:7070`, `TIDEKV_PEER_LISTEN=0.0.0.0:7071`,
-  `TIDEKV_LOG_FORMAT=json`, `TIDEKV_DATA_DIR=/var/lib/tidekv`. `TIDEKV_ADVERTISE` is
+- **Defaults:** `TIDEDB_LISTEN=0.0.0.0:7070`, `TIDEDB_PEER_LISTEN=0.0.0.0:7071`,
+  `TIDEDB_LOG_FORMAT=json`, `TIDEDB_DATA_DIR=/var/lib/tidedb`. `TIDEDB_ADVERTISE` is
   deliberately not defaulted. The node already refuses to start with a wildcard peer address
   and no advertise address, so a misconfiguration fails loudly instead of advertising
   `0.0.0.0`.
 
 ### 3. Compose: three nodes, Prometheus, Grafana
 
-- **Nodes:** services `tidekv-1..3`, each advertising its service name
-  (`tidekv-1:7071` and so on), with `tidekv-1` as the seed.
+- **Nodes:** services `tidedb-1..3`, each advertising its service name
+  (`tidedb-1:7071` and so on), with `tidedb-1` as the seed.
 - **Host ports:** 7070, 7080 and 7090, the same as `scripts/cluster.sh`, so every CLI example
   works against either.
 - **Prometheus:** scrapes the three nodes every 5 s and loads the alert rules.
@@ -88,8 +88,8 @@ Constraints:
 
 ### 4. Kubernetes: StatefulSet with a headless peer service
 
-**In plain words:** a StatefulSet gives each pod a fixed name (`tidekv-0`, `tidekv-1`, ...), a
-fixed DNS name and its own disk that follows it across restarts. That matches TideKV: a node's
+**In plain words:** a StatefulSet gives each pod a fixed name (`tidedb-0`, `tidedb-1`, ...), a
+fixed DNS name and its own disk that follows it across restarts. That matches TideDB: a node's
 identity lives in its data directory.
 
 | Concern | Choice and reason |
@@ -110,11 +110,11 @@ identity lives in its data directory.
 ### 5. Scaling in: decommission first, then scale
 
 - **The problem:** when a StatefulSet scales down, Kubernetes just deletes the highest pod. To
-  TideKV that looks like a crash, not a planned leave. The node stays in the ring as `down`, and
+  TideDB that looks like a crash, not a planned leave. The node stays in the ring as `down`, and
   its data has one copy fewer until someone removes it. A pre-stop hook cannot help, because it
   cannot tell "scaling down" from "rolling restart".
 - **Choice:** `scripts/k8s-scale-down.sh <release> <replicas>`. For each pod above the target,
-  from the highest down, it runs `tidekv cluster decommission` inside the pod and waits until
+  from the highest down, it runs `tidedb cluster decommission` inside the pod and waits until
   the other nodes see it as `left`. Then it scales the StatefulSet with `kubectl scale`, which
   also works on a Helm-managed release; the next `helm upgrade` must use the new count.
 - **The restart problem:** after decommissioning, the process exits and Kubernetes restarts the

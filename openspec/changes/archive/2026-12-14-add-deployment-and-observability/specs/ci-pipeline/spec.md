@@ -32,7 +32,7 @@ On pushes to `main` and on `v*` tags, the pipeline SHALL push the scanned image 
 
 #### Scenario: Tag release
 - **WHEN** a tag `v0.2.0` is pushed
-- **THEN** the image is published as `ghcr.io/<owner>/tidekv:0.2.0` and `:sha-<commit>`
+- **THEN** the image is published as `ghcr.io/<owner>/tidedb:0.2.0` and `:sha-<commit>`
 
 ### Requirement: Supply-chain hygiene
 Every third-party action SHALL be pinned to a full commit SHA. Jobs SHALL run with read-only repository permissions unless they need more. The workflow SHALL pass `actionlint`.
@@ -46,4 +46,4 @@ The pipeline SHALL run the chaos test on a nightly schedule and on manual reques
 
 #### Scenario: Scheduled run
 - **WHEN** the nightly schedule triggers
-- **THEN** the chaos job runs `cargo test -p tidekv-node --test chaos -- --ignored` with `CHAOS_SECS` set and its log contains the seed
+- **THEN** the chaos job runs `cargo test -p tidedb-node --test chaos -- --ignored` with `CHAOS_SECS` set and its log contains the seed

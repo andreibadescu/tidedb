@@ -2,12 +2,12 @@
 
 ## Purpose
 
-Ships ready-made monitoring for TideKV as code: a Grafana dashboard and Prometheus alert rules with runbooks, so operators know what to watch and what to do when an alert fires.
+Ships ready-made monitoring for TideDB as code: a Grafana dashboard and Prometheus alert rules with runbooks, so operators know what to watch and what to do when an alert fires.
 
 ## ADDED Requirements
 
 ### Requirement: Grafana dashboard
-The repository SHALL contain a Grafana dashboard (JSON) for TideKV, with panels for:
+The repository SHALL contain a Grafana dashboard (JSON) for TideDB, with panels for:
 - request rate and error rate by operation
 - latency percentiles (p50, p99)
 - cluster members by status
@@ -39,4 +39,4 @@ Each alert SHALL have a severity label, a summary and a link to its runbook sect
 
 #### Scenario: Node down alert fires
 - **WHEN** a node of the local stack is stopped for longer than the alert's `for` duration
-- **THEN** Prometheus shows the `TideKVNodeDown` alert as firing for that node
+- **THEN** Prometheus shows the `TideDBNodeDown` alert as firing for that node
