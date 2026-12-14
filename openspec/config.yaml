@@ -2,14 +2,12 @@ schema: spec-driven
 
 context: |
   Portfolio project: a distributed, Dynamo-style NoSQL key-value database written in Rust.
-  The owner is a DevOps engineer who is new to databases. Every design decision must be
-  explained in plain words (what the concept is, why it is needed, the trade-off), so the
-  owner can explain it in an interview.
+  Docs and designs are written for readers new to databases: every design decision is
+  explained in plain words (what the concept is, why it is needed, the trade-off).
   Target: Rust stable (1.100+), Cargo workspace, runs on macOS and Linux.
   The database and its packaging and operations (container image, docker compose, Helm chart
   tested on kind, CI/CD, Prometheus metrics, Grafana, alerts) are complete; see openspec/specs/.
-  Every change must stay runnable and verifiable locally (Docker, kind, helm), because CI cannot
-  be run from this machine.
+  Every change must stay verifiable locally (cargo, Docker, kind, helm) as well as in CI.
   Pin container images by digest and GitHub Actions by commit SHA.
   New dependencies, images and actions must be versions published at least 7 days ago; pin them.
 

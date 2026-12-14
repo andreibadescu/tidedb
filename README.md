@@ -28,6 +28,10 @@ same design as Amazon DynamoDB, Apache Cassandra and Riak:
 Every node runs the same binary and none is in charge. Kill any node and the cluster keeps
 accepting reads and writes. When the node returns, the others catch it up automatically.
 
+> **Status:** a learning and portfolio project that implements the real techniques end to end,
+> with tests that crash and partition nodes. It is not meant for production: there is no
+> authentication or TLS yet (see [SECURITY.md](SECURITY.md)).
+
 ## Highlights
 
 | Area | What TideDB does | Read more |
@@ -43,6 +47,15 @@ accepting reads and writes. When the node returns, the others catch it up automa
 | Deployment | **Docker image** (non-root, read-only, scanned), **docker compose** stack with **Prometheus alerts and a Grafana dashboard**, **Helm chart** (StatefulSet, PDB, NetworkPolicy, probes) tested end-to-end on **kind**, safe scale-in | [deployment](docs/deployment.md) |
 | CI/CD | **GitHub Actions**: gates, Trivy scan, kind e2e, GHCR publishing with SBOM/provenance, nightly chaos; SHA-pinned actions | [CI/CD](docs/deployment.md#cicd) |
 | Testing | Unit tests, a **model-based property test** of the storage engine, multi-node cluster tests that crash, partition and restart nodes, a **chaos test** | [testing](docs/testing.md) |
+
+## Install
+
+| How | Command |
+|---|---|
+| Container (amd64 and arm64) | `docker run -e TIDEDB_ADVERTISE=localhost:7071 -p 127.0.0.1:7070:7070 ghcr.io/andreibadescu/tidedb:0.1.1` |
+| Kubernetes | `helm install tidedb deploy/helm/tidedb` (from a clone of this repository) |
+| Local stack with monitoring | `cd deploy/compose && docker compose up -d --wait` |
+| From source | `cargo build --release` (binaries in `target/release/`) |
 
 ## Quick start
 
@@ -177,6 +190,7 @@ Errors are JSON, `{"error":{"code":"...","message":"..."}}`, with codes `invalid
 - [docs/testing.md](docs/testing.md): test strategy, and which test covers which requirement
 - [docs/benchmarks.md](docs/benchmarks.md): measured throughput and latency
 - [openspec/](openspec/): the specification (requirements with scenarios) this was built from
+- [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md)
 
 ## Project layout
 

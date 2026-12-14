@@ -11,7 +11,7 @@ The repository is empty apart from the OpenSpec setup, so this is a greenfield b
   - all configuration through flags and environment variables
   - health probes
   - JSON logs
-- The owner is new to databases. Each decision below starts with the concept in plain words, then gives the choice, the alternatives and the trade-off.
+- Readers may be new to databases. Each decision below starts with the concept in plain words, then gives the choice, the alternatives and the trade-off.
 
 Requirements are in `specs/*/spec.md`. This document covers only how they are met.
 
