@@ -28,12 +28,12 @@
 
 ## 4. Single-node server
 
-- [ ] 4.1 Implement `Config` with clap derive (every setting has a flag, a `TIDEKV_` env var and a documented default) and `validate()`; verify unit tests for env config, flag-over-env precedence and `--replication-factor 0` failing with the setting name
-- [ ] 4.2 Implement node identity in `node.json` (UUID node ID, cluster name, generation incremented per start) and the cluster-name mismatch check; verify tests for "restart keeps identity" and "wrong cluster" error naming both names
-- [ ] 4.3 Implement structured logging (human default, `--log-format json` with top-level `timestamp`, `level`, `node_id`, `message`) and log startup, flushes and compactions; verify a process test that parses every stdout line of a JSON-mode node as JSON with those fields
-- [ ] 4.4 Implement the client HTTP server: `PUT/GET/DELETE /v1/kv/{key}` against local storage, the JSON error envelope and status codes, `/health/live` and `/health/ready`; verify integration tests for successful put, existing and missing key, delete then get, invalid consistency, oversized values (`413`) and readiness during WAL replay
-- [ ] 4.5 Implement graceful shutdown (readiness false, stop accepting, drain up to `drain_timeout`, cancel tasks, flush, exit 0) on SIGTERM/SIGINT; verify a process test that sends SIGTERM during writes and then checks exit code 0 and that every acknowledged write is readable after restart
-- [ ] 4.6 Write `docs/operations.md` with the configuration reference (every flag, env var and default) and how to run a single node; verify every documented flag exists in `tidekv-server --help`
+- [x] 4.1 Implement `Config` with clap derive (every setting has a flag, a `TIDEKV_` env var and a documented default) and `validate()`; verify unit tests for env config, flag-over-env precedence and `--replication-factor 0` failing with the setting name
+- [x] 4.2 Implement node identity in `node.json` (UUID node ID, cluster name, generation incremented per start) and the cluster-name mismatch check; verify tests for "restart keeps identity" and "wrong cluster" error naming both names
+- [x] 4.3 Implement structured logging (human default, `--log-format json` with top-level `timestamp`, `level`, `node_id`, `message`) and log startup, flushes and compactions; verify a process test that parses every stdout line of a JSON-mode node as JSON with those fields
+- [x] 4.4 Implement the client HTTP server: `PUT/GET/DELETE /v1/kv/{key}` against local storage, the JSON error envelope and status codes, `/health/live` and `/health/ready`; verify integration tests for successful put, existing and missing key, delete then get, invalid consistency, oversized values (`413`) and readiness during WAL replay
+- [x] 4.5 Implement graceful shutdown (readiness false, stop accepting, drain up to `drain_timeout`, cancel tasks, flush, exit 0) on SIGTERM/SIGINT; verify a process test that sends SIGTERM during writes and then checks exit code 0 and that every acknowledged write is readable after restart
+- [x] 4.6 Write `docs/operations.md` with the configuration reference (every flag, env var and default) and how to run a single node; verify every documented flag exists in `tidekv-server --help`
 
 ## 5. Partitioning
 

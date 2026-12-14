@@ -38,6 +38,7 @@ Every error SHALL return JSON `{"error":{"code":"...","message":"..."}}` with a 
 - `413 too_large`
 - `503 insufficient_replicas`
 - `504 timeout`
+- `503 unavailable` (the node is starting up or shutting down)
 - `500 internal`
 
 #### Scenario: Invalid consistency level
