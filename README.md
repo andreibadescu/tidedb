@@ -1,5 +1,7 @@
 # TideDB
 
+[![CI](https://github.com/andreibadescu/tidedb/actions/workflows/ci.yml/badge.svg)](https://github.com/andreibadescu/tidedb/actions/workflows/ci.yml)
+
 **A distributed, Dynamo-style key-value database written in Rust from scratch.** It uses the
 same design as Amazon DynamoDB, Apache Cassandra and Riak:
 
@@ -58,6 +60,8 @@ scripts/cluster.sh down
 
 ## Run it in containers
 
+Published image: `ghcr.io/andreibadescu/tidedb` (tags: version, `main`, `sha-<commit>`).
+
 ```bash
 cd deploy/compose && docker compose up -d --build --wait
 tidedb cluster status                 # 3 nodes on 127.0.0.1:7070 / 7080 / 7090
@@ -69,7 +73,7 @@ docker compose down -v
 On Kubernetes:
 
 ```bash
-helm install tidedb deploy/helm/tidedb --set image.repository=<registry>/tidedb
+helm install tidedb deploy/helm/tidedb      # pulls ghcr.io/andreibadescu/tidedb
 helm test tidedb
 scripts/k8s-e2e.sh                    # full end-to-end test on a local kind cluster
 ```

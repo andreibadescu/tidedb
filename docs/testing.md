@@ -47,7 +47,9 @@ clocks). Both were fixed before the guarantee counted as tested.
 
 The chaos test passed three runs in a row with seeds 6719871727464420730,
 10966628033578208827 and 3694079485880957911 (13–15 crashes and stops per run, about 200,000
-write attempts, all acknowledged writes read back).
+write attempts, all acknowledged writes read back). On GitHub Actions (manual run of the nightly
+job, 120 s, seed 1331742379350715915) it survived 77 crashes and stops with 954,433 acknowledged
+writes, and all of them read back correctly.
 
 ## Scenario coverage
 

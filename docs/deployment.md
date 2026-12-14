@@ -85,7 +85,7 @@ docker compose start tidedb-2
 ## Kubernetes with Helm
 
 ```bash
-helm install tidedb deploy/helm/tidedb --set image.repository=ghcr.io/<owner>/tidedb --set image.tag=<version>
+helm install tidedb deploy/helm/tidedb       # image: ghcr.io/andreibadescu/tidedb:<appVersion>
 kubectl rollout status statefulset/tidedb
 kubectl exec tidedb-0 -- tidedb cluster status
 kubectl port-forward svc/tidedb 7070:7070    # then use the tidedb CLI locally
@@ -340,12 +340,20 @@ A node received timestamps more than `--max-clock-drift-ms` ahead of its clock (
 docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
 ```
 
-**Enabling it:**
+**Running on GitHub:** the pipeline runs at
+https://github.com/andreibadescu/tidedb/actions.
 
-1. Push the repository to GitHub. The workflow runs on the first push.
-2. Images go to `ghcr.io/<owner>/tidedb` (tags `sha-<commit>`, `main`, `<version>`).
-3. Make the package public, or add an `imagePullSecrets` entry to the Helm values.
-4. Tag a release with `git tag v0.1.0 && git push --tags`.
+- The first run (push of `a0eb544`, 2026-12-14) passed every job in 10 min 32 s:
+  - check
+  - Helm and monitoring lint
+  - end-to-end on kind
+  - image build, scan and publish
+- It published `ghcr.io/andreibadescu/tidedb:main` and `:sha-a0eb544`, with SBOM and provenance
+  attestations. The package is public.
+- A manual run of the chaos job passed: 120 s, 77 random crashes and stops, 954,433
+  acknowledged writes, all read back.
+- Releases: `git tag vX.Y.Z && git push --tags` publishes `:X.Y.Z` and `:X.Y`. The chart's
+  default tag is its `appVersion`.
 
 **Every job's commands run locally:**
 
