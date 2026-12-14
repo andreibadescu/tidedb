@@ -110,6 +110,7 @@ impl Node {
     /// notice recovery) and sometimes to a seed (to heal partitions), and merge the replies.
     async fn gossip_round(self: &Arc<Self>) {
         self.membership.heartbeat();
+        self.metrics.gossip_rounds.inc();
         let live = self.membership.live_peers();
         let down = self.membership.down_peers();
         let mut targets: Vec<String> = Vec::new();

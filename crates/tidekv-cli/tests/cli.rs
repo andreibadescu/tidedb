@@ -268,3 +268,23 @@ async fn bench_reports_throughput_latency_and_errors() {
     assert!(mixed.stdout.contains("errors:     0"), "{}", mixed.stdout);
     c.shutdown().await;
 }
+
+#[tokio::test]
+async fn health_reports_ready_or_fails() {
+    let c = Cluster::start(1).await;
+    let out = tidekv(&c.addr(0), &["health"], None).await;
+    assert_eq!(
+        (out.code, out.stdout.trim()),
+        (0, "ready"),
+        "{}",
+        out.stderr
+    );
+    c.shutdown().await;
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let out = tidekv(&format!("127.0.0.1:{port}"), &["health"], None).await;
+    assert_eq!(out.code, 1);
+}

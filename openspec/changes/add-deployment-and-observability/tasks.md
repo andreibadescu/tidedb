@@ -2,16 +2,16 @@
 
 ## 1. Metrics
 
-- [ ] 1.1 Add a `metrics` module (counters, labelled counters, fixed-bucket histograms, text exposition 0.0.4) with unit tests for rendering and bucket counting; verify `cargo test -p tidekv-node --lib metrics` passes
-- [ ] 1.2 Add `disk_bytes` to the storage engine stats; verify an engine unit test checks it grows after a flush
-- [ ] 1.3 Record request, replica, hint, read-repair, repair, gossip and clock-drift metrics and serve `GET /metrics` (gauges for members, ring share, readiness, storage and pending hints computed at scrape time); verify an integration test covers the "requests are counted by outcome", "hints are visible", "a down peer is visible", "flushes are counted" and "scrape during startup" scenarios
-- [ ] 1.4 Validate real `/metrics` output with `promtool check metrics` from the pinned Prometheus image; verify it reports no problems
+- [x] 1.1 Add a `metrics` module (counters, labelled counters, fixed-bucket histograms, text exposition 0.0.4) with unit tests for rendering and bucket counting; verify `cargo test -p tidekv-node --lib metrics` passes
+- [x] 1.2 Add `disk_bytes` to the storage engine stats; verify an engine unit test checks it grows after a flush
+- [x] 1.3 Record request, replica, hint, read-repair, repair, gossip and clock-drift metrics and serve `GET /metrics` (gauges for members, ring share, readiness, storage and pending hints computed at scrape time); verify an integration test covers the "requests are counted by outcome", "hints are visible", "a down peer is visible", "flushes are counted" and "scrape during startup" scenarios
+- [x] 1.4 Validate real `/metrics` output with `promtool check metrics` from the pinned Prometheus image; verify it reports no problems
 - [ ] 1.5 Document the metrics in `docs/deployment.md`; verify every documented metric name appears in a real scrape
 
 ## 2. Decommissioned node and CLI health command
 
-- [ ] 2.1 Persist `decommissioned` in `node.json` on leave and keep a restarted decommissioned node idle (live 200, ready 503, warning logged, no join); verify an integration test for the "decommissioned node restarted" scenario
-- [ ] 2.2 Add `tidekv health` (prints `ready`/`not ready`, exit 0/1); verify CLI process tests for a ready node and an unreachable node
+- [x] 2.1 Persist `decommissioned` in `node.json` on leave and keep a restarted decommissioned node idle (live 200, ready 503, warning logged, no join); verify an integration test for the "decommissioned node restarted" scenario
+- [x] 2.2 Add `tidekv health` (prints `ready`/`not ready`, exit 0/1); verify CLI process tests for a ready node and an unreachable node
 
 ## 3. Container image
 

@@ -25,6 +25,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/v1/admin/cleanup", post(admin_cleanup))
         .route("/v1/admin/decommission", post(admin_decommission))
         .route("/v1/admin/remove/{node_id}", post(admin_remove))
+        .route("/metrics", get(metrics))
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
         .fallback(fallback)
@@ -41,9 +42,9 @@ impl From<RequestError> for ApiError {
     }
 }
 
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        let (status, code) = match &self.0 {
+impl ApiError {
+    fn status_and_code(&self) -> (StatusCode, &'static str) {
+        match &self.0 {
             RequestError::Invalid(_) => (StatusCode::BAD_REQUEST, "invalid_request"),
             RequestError::TooLarge(_) => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
             RequestError::InsufficientReplicas { .. } => {
@@ -52,9 +53,34 @@ impl IntoResponse for ApiError {
             RequestError::Timeout { .. } => (StatusCode::GATEWAY_TIMEOUT, "timeout"),
             RequestError::Unavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
             RequestError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
-        };
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, code) = self.status_and_code();
         error_response(status, code, self.0.to_string())
     }
+}
+
+/// Runs a key-value handler and records its outcome and latency.
+async fn timed(
+    shared: &Shared,
+    op: &'static str,
+    f: impl std::future::Future<Output = Result<Response, ApiError>>,
+) -> Result<Response, ApiError> {
+    let started = std::time::Instant::now();
+    let result = f.await;
+    let status = match &result {
+        Ok(r) if r.status() == StatusCode::NOT_FOUND => "not_found",
+        Ok(_) => "ok",
+        Err(e) => e.status_and_code().1,
+    };
+    shared
+        .metrics
+        .observe_request(op, status, started.elapsed());
+    result
 }
 
 fn error_response(status: StatusCode, code: &str, message: String) -> Response {
@@ -77,6 +103,12 @@ pub fn json<T: Serialize>(status: StatusCode, body: &T) -> Response {
 fn node(shared: &Shared) -> Result<Arc<Node>, ApiError> {
     if shared.is_stopping() {
         return Err(RequestError::Unavailable("node is shutting down".into()).into());
+    }
+    if shared.is_decommissioned() {
+        return Err(RequestError::Unavailable(
+            "node was decommissioned and has left the cluster".into(),
+        )
+        .into());
     }
     shared.node().ok_or_else(|| {
         RequestError::Unavailable("node is starting up; storage is still recovering".into()).into()
@@ -104,8 +136,8 @@ fn key(path: Result<Path<String>, PathRejection>) -> Result<String, ApiError> {
     Ok(key)
 }
 
-async fn put_kv(
-    State(shared): State<Arc<Shared>>,
+async fn put_kv_inner(
+    shared: Arc<Shared>,
     path: Result<Path<String>, PathRejection>,
     query: Result<Query<KvQuery>, QueryRejection>,
     body: Result<Bytes, BytesRejection>,
@@ -142,8 +174,8 @@ async fn put_kv(
     ))
 }
 
-async fn get_kv(
-    State(shared): State<Arc<Shared>>,
+async fn get_kv_inner(
+    shared: Arc<Shared>,
     path: Result<Path<String>, PathRejection>,
     query: Result<Query<KvQuery>, QueryRejection>,
 ) -> Result<Response, ApiError> {
@@ -168,8 +200,8 @@ async fn get_kv(
     }
 }
 
-async fn delete_kv(
-    State(shared): State<Arc<Shared>>,
+async fn delete_kv_inner(
+    shared: Arc<Shared>,
     path: Result<Path<String>, PathRejection>,
     query: Result<Query<KvQuery>, QueryRejection>,
 ) -> Result<Response, ApiError> {
@@ -185,6 +217,74 @@ async fn delete_kv(
             acks: out.acks,
         },
     ))
+}
+
+async fn put_kv(
+    State(shared): State<Arc<Shared>>,
+    path: Result<Path<String>, PathRejection>,
+    query: Result<Query<KvQuery>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, ApiError> {
+    timed(
+        &shared,
+        "put",
+        put_kv_inner(shared.clone(), path, query, body),
+    )
+    .await
+}
+
+async fn get_kv(
+    State(shared): State<Arc<Shared>>,
+    path: Result<Path<String>, PathRejection>,
+    query: Result<Query<KvQuery>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    timed(&shared, "get", get_kv_inner(shared.clone(), path, query)).await
+}
+
+async fn delete_kv(
+    State(shared): State<Arc<Shared>>,
+    path: Result<Path<String>, PathRejection>,
+    query: Result<Query<KvQuery>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    timed(
+        &shared,
+        "delete",
+        delete_kv_inner(shared.clone(), path, query),
+    )
+    .await
+}
+
+async fn metrics(State(shared): State<Arc<Shared>>) -> Response {
+    let mut out = crate::metrics::Exposition::default();
+    shared.metrics.render_into(&mut out);
+    out.gauge(
+        "tidekv_ready",
+        "1 if the node is ready to serve requests, 0 otherwise.",
+        if shared.is_ready() { 1.0 } else { 0.0 },
+    );
+    out.family(
+        "tidekv_node_info",
+        "gauge",
+        "Information about this node; the value is always 1.",
+    );
+    out.sample(
+        "tidekv_node_info",
+        &[
+            ("node_id", &shared.node_id),
+            ("cluster", &shared.cluster),
+            ("version", env!("CARGO_PKG_VERSION")),
+        ],
+        1.0,
+    );
+    if let Some(node) = shared.node() {
+        node.render_metrics(&mut out);
+    }
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
+        out.finish(),
+    )
+        .into_response()
 }
 
 async fn cluster_status(State(shared): State<Arc<Shared>>) -> Result<Response, ApiError> {

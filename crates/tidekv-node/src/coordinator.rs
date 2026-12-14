@@ -48,6 +48,19 @@ impl Node {
         records: Vec<Record>,
         timeout: Duration,
     ) -> Result<(), RequestError> {
+        let result = self.replicate_to_inner(target, records, timeout).await;
+        self.metrics
+            .replica_requests
+            .inc(&["write", if result.is_ok() { "ok" } else { "error" }]);
+        result
+    }
+
+    async fn replicate_to_inner(
+        &self,
+        target: Uuid,
+        records: Vec<Record>,
+        timeout: Duration,
+    ) -> Result<(), RequestError> {
         if target == self.id {
             return self.local_put(records).await;
         }
@@ -63,6 +76,19 @@ impl Node {
     }
 
     async fn read_from(
+        &self,
+        target: Uuid,
+        key: Vec<u8>,
+        timeout: Duration,
+    ) -> Result<Option<Record>, RequestError> {
+        let result = self.read_from_inner(target, key, timeout).await;
+        self.metrics
+            .replica_requests
+            .inc(&["read", if result.is_ok() { "ok" } else { "error" }]);
+        result
+    }
+
+    async fn read_from_inner(
         &self,
         target: Uuid,
         key: Vec<u8>,
@@ -85,7 +111,9 @@ impl Node {
     /// Replica side of a write: move the clock past the received timestamps, then store.
     pub async fn handle_replica_write(&self, req: ReplicaWrite) -> Result<WriteAck, String> {
         for r in &req.records {
-            self.hlc.observe(r.ts);
+            if self.hlc.observe(r.ts).is_some() {
+                self.metrics.clock_drift_warnings.inc();
+            }
         }
         let stored = req.records.len();
         self.local_put(req.records)
@@ -244,6 +272,7 @@ impl Node {
                 for (target, record) in answers {
                     if record.as_ref().is_none_or(|r| r.ts < best.ts) {
                         tracing::debug!(target = %Node::short_id(target), "read repair: sending the newest version to a stale replica");
+                        node.metrics.read_repairs.inc();
                         let _ = node.replicate_to(target, vec![best.clone()], timeout).await;
                     }
                 }
@@ -255,7 +284,11 @@ impl Node {
     /// Keeps a write for a replica that could not be reached.
     pub(crate) fn store_hint(&self, target: Uuid, record: Record) {
         if target != self.id {
-            self.hints.append(target, record, self.hlc.wall_ms());
+            if self.hints.append(target, record, self.hlc.wall_ms()) {
+                self.metrics.hints_stored.inc();
+            } else {
+                self.metrics.hints_dropped.inc();
+            }
         }
     }
 
@@ -281,6 +314,7 @@ impl Node {
             .hints
             .load(target, self.hlc.wall_ms())
             .map_err(|e| RequestError::Internal(e.to_string()))?;
+        self.metrics.hints_dropped.add(loaded.expired as u64);
         if loaded.expired > 0 {
             tracing::warn!(target = %Node::short_id(target), expired = loaded.expired, "dropped hints older than the hint window; repair will fix them");
         }
@@ -293,6 +327,7 @@ impl Node {
             .commit(target)
             .map_err(|e| RequestError::Internal(e.to_string()))?;
         if total > 0 {
+            self.metrics.hints_delivered.add(total as u64);
             tracing::info!(target = %Node::short_id(target), hints = total, "delivered hints");
         }
         Ok(())

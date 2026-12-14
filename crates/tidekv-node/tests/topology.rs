@@ -245,3 +245,37 @@ async fn a_dead_node_is_replaced_and_replication_restored() {
     );
     c.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_decommissioned_node_that_restarts_stays_idle() {
+    let mut c = TestCluster::start(4).await;
+    let leaving = 3;
+    assert_eq!(
+        c.client(leaving)
+            .post("/v1/admin/decommission")
+            .await
+            .status,
+        202
+    );
+    assert!(
+        eventually(DEADLINE, || async {
+            (0..3).all(|o| c.status_seen_by(o, leaving).as_deref() == Some("left"))
+        })
+        .await
+    );
+    c.stop(leaving).await;
+    // What Kubernetes does until the pod is removed: start the container again.
+    c.restart(leaving).await;
+    let idle = c.client(leaving);
+    assert_eq!(idle.get_path("/health/live").await.status, 200);
+    assert_eq!(idle.get_path("/health/ready").await.status, 503);
+    let r = idle.put("k", "v", None).await;
+    assert_eq!(r.status, 503);
+    assert!(r.text().contains("decommissioned"), "{}", r.text());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        (0..3).all(|o| c.status_seen_by(o, leaving).as_deref() == Some("left")),
+        "it did not rejoin"
+    );
+    c.shutdown().await;
+}

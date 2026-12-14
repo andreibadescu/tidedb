@@ -73,6 +73,8 @@ impl std::fmt::Debug for EngineOptions {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EngineStats {
     pub sstables: usize,
+    /// Total size of the live SSTables.
+    pub disk_bytes: u64,
     pub memtable_bytes: usize,
     pub flushes: u64,
     pub compactions: u64,
@@ -445,6 +447,7 @@ impl Engine {
         let c = &self.inner.counters;
         EngineStats {
             sstables: state.tables.len(),
+            disk_bytes: state.tables.iter().map(|t| t.size).sum(),
             memtable_bytes: state.active.approx_size(),
             flushes: c.flushes.load(Ordering::Relaxed),
             compactions: c.compactions.load(Ordering::Relaxed),
@@ -1024,6 +1027,7 @@ mod tests {
             e.flush().unwrap();
         }
         assert_eq!(e.stats().sstables, 4);
+        assert!(e.stats().disk_bytes > 0);
         e.maybe_compact().unwrap();
         assert_eq!(e.stats().sstables, 1);
         assert!((0..300).all(|i| value(&e, &format!("k{i}")).unwrap() == b"r3"));

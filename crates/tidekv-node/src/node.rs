@@ -16,6 +16,7 @@ use crate::error::RequestError;
 use crate::hints::HintStore;
 use crate::identity::Identity;
 use crate::membership::{MemberState, Membership, RingChange, Status};
+use crate::metrics::{Exposition, Metrics};
 use crate::ring::tokens_for;
 use crate::transport::Transport;
 
@@ -39,6 +40,7 @@ pub struct Node {
     pub membership: Arc<Membership>,
     pub transport: Arc<Transport>,
     pub hints: HintStore,
+    pub metrics: Arc<Metrics>,
     /// Serializes repair, cleanup and data transfers.
     pub(crate) repair_lock: tokio::sync::Mutex<()>,
     identity: Mutex<Identity>,
@@ -59,6 +61,7 @@ pub(crate) struct NodeParts {
     pub storage: Arc<Engine>,
     pub exit: CancellationToken,
     pub transport: Arc<Transport>,
+    pub metrics: Arc<Metrics>,
 }
 
 impl Node {
@@ -92,6 +95,7 @@ impl Node {
         Ok(Arc::new(Node {
             membership: Arc::new(membership),
             hints,
+            metrics: parts.metrics,
             repair_lock: tokio::sync::Mutex::new(()),
             transport: parts.transport,
             exit: parts.exit,
@@ -216,6 +220,90 @@ impl Node {
                     ring_share: shares.get(&m.state.id).copied().unwrap_or(0.0),
                 })
                 .collect(),
+        }
+    }
+
+    /// Writes the gauges that are computed at scrape time: membership, ring share, hints and storage.
+    pub fn render_metrics(&self, out: &mut Exposition) {
+        let view = self.membership.view();
+        out.family(
+            "tidekv_cluster_members",
+            "gauge",
+            "Cluster members by status, as seen by this node.",
+        );
+        for status in ["up", "down", "joining", "leaving", "left"] {
+            let n = view.iter().filter(|m| m.status_str() == status).count();
+            out.sample("tidekv_cluster_members", &[("status", status)], n as f64);
+        }
+        let share = self
+            .membership
+            .current_ring()
+            .primary_shares()
+            .get(&self.id)
+            .copied()
+            .unwrap_or(0.0);
+        out.gauge(
+            "tidekv_ring_share_ratio",
+            "Share of the hash ring this node is primary for (0 to 1).",
+            share / 100.0,
+        );
+        let pending: usize = self
+            .hints
+            .targets()
+            .into_iter()
+            .map(|t| self.hints.pending(t))
+            .sum();
+        out.gauge(
+            "tidekv_hints_pending",
+            "Hints stored on this node waiting for delivery.",
+            pending as f64,
+        );
+        let s = self.storage.stats();
+        out.gauge(
+            "tidekv_storage_sstables",
+            "Live SSTables.",
+            s.sstables as f64,
+        );
+        out.gauge(
+            "tidekv_storage_memtable_bytes",
+            "Approximate bytes in the active memtable.",
+            s.memtable_bytes as f64,
+        );
+        out.gauge(
+            "tidekv_storage_disk_bytes",
+            "Total size of the live SSTables.",
+            s.disk_bytes as f64,
+        );
+        let counters: [(&str, &str, u64); 5] = [
+            (
+                "tidekv_storage_flushes_total",
+                "Memtable flushes to SSTables.",
+                s.flushes,
+            ),
+            (
+                "tidekv_storage_compactions_total",
+                "SSTable compactions.",
+                s.compactions,
+            ),
+            (
+                "tidekv_storage_bloom_skips_total",
+                "SSTable lookups skipped thanks to bloom filters.",
+                s.bloom_skips,
+            ),
+            (
+                "tidekv_storage_sstable_reads_total",
+                "SSTable lookups that read a data block.",
+                s.sstable_reads,
+            ),
+            (
+                "tidekv_storage_tombstones_purged_total",
+                "Tombstones purged by compaction after the grace period.",
+                s.tombstones_purged,
+            ),
+        ];
+        for (name, help, v) in counters {
+            out.family(name, "counter", help);
+            out.sample(name, &[], v as f64);
         }
     }
 

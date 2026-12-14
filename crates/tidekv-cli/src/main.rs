@@ -73,6 +73,8 @@ enum Command {
     /// Inspect and operate the cluster.
     #[command(subcommand)]
     Cluster(ClusterCommand),
+    /// Check that the node is ready (exit code 0) or not (exit code 1).
+    Health,
     /// Run a load test and report throughput and latency percentiles.
     Bench(bench::BenchArgs),
 }
@@ -269,6 +271,18 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
             Ok(Outcome::Ok)
         }
         Command::Cluster(cmd) => cluster(&api, cmd).await,
+        Command::Health => {
+            let (status, _) = api
+                .send(api.http.get(format!("{base}/health/ready")))
+                .await?;
+            if status == 200 {
+                println!("ready");
+                Ok(Outcome::Ok)
+            } else {
+                println!("not ready");
+                Err(anyhow!("node at {base} is not ready (HTTP {status})"))
+            }
+        }
         Command::Bench(args) => {
             bench::run(args, &cli.node, timeout).await?;
             Ok(Outcome::Ok)

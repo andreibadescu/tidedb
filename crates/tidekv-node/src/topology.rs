@@ -132,6 +132,7 @@ impl Node {
         if let Some(change) = self.membership.set_status(Status::Left, self.hlc.wall_ms()) {
             self.on_ring_change(change);
         }
+        self.update_identity(|id| id.decommissioned = true);
         self.announce().await;
         tracing::info!(
             records = transferred,

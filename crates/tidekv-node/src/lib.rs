@@ -13,6 +13,7 @@ mod http;
 pub mod identity;
 pub mod logging;
 pub mod membership;
+pub mod metrics;
 pub mod node;
 pub mod peer_api;
 pub mod protocol;

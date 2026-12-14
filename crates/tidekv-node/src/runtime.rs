@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::config::{Config, WalSync};
 use crate::identity::Identity;
+use crate::metrics::Metrics;
 use crate::node::{Node, NodeParts};
 use crate::transport::Transport;
 use crate::{api, http, logging, peer_api};
@@ -25,8 +26,12 @@ use crate::{api, http, logging, peer_api};
 /// recovered.
 pub struct Shared {
     node: OnceLock<Arc<Node>>,
+    pub metrics: Arc<Metrics>,
+    pub node_id: String,
+    pub cluster: String,
     ready: AtomicBool,
     stopping: AtomicBool,
+    decommissioned: AtomicBool,
     /// Cancelled when the node wants its process to exit (after a decommission).
     pub exit: CancellationToken,
 }
@@ -40,6 +45,10 @@ impl Shared {
     }
     pub fn is_stopping(&self) -> bool {
         self.stopping.load(Ordering::SeqCst)
+    }
+    /// True if this node was decommissioned and is idling until it is removed.
+    pub fn is_decommissioned(&self) -> bool {
+        self.decommissioned.load(Ordering::SeqCst)
     }
     pub fn set_ready(&self, ready: bool) {
         self.ready.store(ready, Ordering::SeqCst);
@@ -129,8 +138,12 @@ impl RunningNode {
 
         let shared = Arc::new(Shared {
             node: OnceLock::new(),
+            metrics: Arc::new(Metrics::new()),
+            node_id: identity.node_id.to_string(),
+            cluster: config.cluster_name.clone(),
             ready: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
+            decommissioned: AtomicBool::new(false),
             exit: CancellationToken::new(),
         });
         let servers_stop = CancellationToken::new();
@@ -273,6 +286,16 @@ async fn startup(
     if let Some(signal) = opts.before_recovery {
         let _ = signal.await;
     }
+    if identity.decommissioned {
+        // Kubernetes restarts a container that exits, until its pod is removed. Stay alive but
+        // never ready, instead of being refused by the seeds and crash-looping.
+        shared.decommissioned.store(true, Ordering::SeqCst);
+        tracing::warn!(
+            "this node was decommissioned and has left the cluster; it will not rejoin. \
+             Remove it (scale down), or wipe its data directory to add it back as a new node"
+        );
+        return Ok(());
+    }
     let clock: Arc<dyn Clock> = opts.clock.unwrap_or_else(|| Arc::new(SystemClock));
     let engine_opts = EngineOptions {
         memtable_bytes: config.memtable_bytes,
@@ -302,6 +325,7 @@ async fn startup(
         hlc,
         storage: Arc::new(storage),
         exit: shared.exit.clone(),
+        metrics: shared.metrics.clone(),
         transport: opts.transport.unwrap_or_else(|| Arc::new(Transport::new())),
     })?;
     if let Some(last) = previous_last_seen_ms {

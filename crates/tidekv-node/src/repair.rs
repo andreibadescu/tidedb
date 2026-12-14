@@ -209,7 +209,9 @@ impl Node {
             .cloned()
             .collect();
         for r in &pull {
-            self.hlc.observe(r.ts);
+            if self.hlc.observe(r.ts).is_some() {
+                self.metrics.clock_drift_warnings.inc();
+            }
         }
         let (pulled, pushed) = (pull.len(), push.len());
         if !pull.is_empty() {
@@ -236,10 +238,14 @@ impl Node {
                     continue;
                 }
                 report.ranges_compared += 1;
+                self.metrics.repair_ranges_compared.inc();
                 match self.repair_range(range, peer).await {
                     Ok(o) => {
                         report.ranges_in_sync += o.in_sync as usize;
                         report.records_transferred += o.pulled + o.pushed;
+                        self.metrics
+                            .repair_records_transferred
+                            .add((o.pulled + o.pushed) as u64);
                     }
                     Err(e) => {
                         report.errors += 1;

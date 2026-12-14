@@ -22,6 +22,9 @@ pub struct Identity {
     pub last_seen_ms: u64,
     /// True once the node has received its share of the data (or started a new cluster).
     pub bootstrapped: bool,
+    /// True once the node has been decommissioned. It then never rejoins.
+    #[serde(default)]
+    pub decommissioned: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -97,6 +100,7 @@ impl Identity {
                     generation: 1,
                     last_seen_ms: now_ms,
                     bootstrapped: false,
+                    decommissioned: false,
                 },
                 previous_last_seen_ms: None,
             },
