@@ -42,7 +42,8 @@ archived into the specs. Small fixes and documentation changes don't need a prop
   fixed sleeps. A test that guards a guarantee should fail when the guarantee is broken; try it.
 - **Docs:** explain concepts in plain words. Keep `docs/operations.md` (configuration reference) and
   `docs/testing.md` (scenario-to-test map) in sync; a test checks the configuration table.
-- **Commits:** one logical change per commit, with a message that explains why.
+- **Commits:** one logical change per commit, with a message that explains why. Commits and
+  release tags on `main` are signed and show as Verified on GitHub.
 
 ## Reporting bugs
 
