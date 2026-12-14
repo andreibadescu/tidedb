@@ -194,8 +194,8 @@ async fn restart_with_a_new_address_is_picked_up() {
 #[tokio::test]
 async fn cluster_status_lists_all_members_with_shares_adding_up_to_100() {
     let c = TestCluster::start(3).await;
-    for i in 0..3 {
-        let status = Client::new(&c.configs[i].listen)
+    for cfg in &c.configs {
+        let status = Client::new(&cfg.listen)
             .get_path("/v1/cluster")
             .await
             .json();

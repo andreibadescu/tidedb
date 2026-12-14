@@ -53,12 +53,12 @@
 
 ## 7. Replication and coordination
 
-- [ ] 7.1 Implement internal replica write and read endpoints that store records with HLC `observe()`; verify a test that a replica's clock moves past received timestamps
-- [ ] 7.2 Implement the write coordinator (HLC stamping, parallel fan-out to replicas and pending owners, reply after W acks, fail fast with `insufficient_replicas`, `timeout` after request timeout); verify cluster tests for "request to a non-replica", "quorum write with one replica down" and "all write with one replica down" error details
-- [ ] 7.3 Implement the read coordinator (fan-out to live replicas, reply after R, highest timestamp wins, tombstones count as versions) and background read repair; verify cluster tests for "one read with two replicas down", "quorum write then quorum read" through every node, "concurrent writes converge" and "stale replica is fixed by a read"
-- [ ] 7.4 Route the public KV API through the coordinator (including `acks` in responses and `503`/`504` errors); verify the group-4 API tests still pass against a 3-node cluster
-- [ ] 7.5 Add the causal-order test (overwrite through a replica whose clock is behind) using an injectable clock; verify it passes
-- [ ] 7.6 Write the replication section of `docs/architecture.md` (replicas, coordinator, R+W>N with a worked example, strict vs sloppy quorum, read repair, CAP trade-off); verify the worked example matches a test
+- [x] 7.1 Implement internal replica write and read endpoints that store records with HLC `observe()`; verify a test that a replica's clock moves past received timestamps
+- [x] 7.2 Implement the write coordinator (HLC stamping, parallel fan-out to replicas and pending owners, reply after W acks, fail fast with `insufficient_replicas`, `timeout` after request timeout); verify cluster tests for "request to a non-replica", "quorum write with one replica down" and "all write with one replica down" error details
+- [x] 7.3 Implement the read coordinator (fan-out to live replicas, reply after R, highest timestamp wins, tombstones count as versions) and background read repair; verify cluster tests for "one read with two replicas down", "quorum write then quorum read" through every node, "concurrent writes converge" and "stale replica is fixed by a read"
+- [x] 7.4 Route the public KV API through the coordinator (including `acks` in responses and `503`/`504` errors); verify the group-4 API tests still pass against a 3-node cluster
+- [x] 7.5 Add the causal-order test (overwrite through a replica whose clock is behind) using an injectable clock; verify it passes
+- [x] 7.6 Write the replication section of `docs/architecture.md` (replicas, coordinator, R+W>N with a worked example, strict vs sloppy quorum, read repair, CAP trade-off); verify the worked example matches a test
 
 ## 8. Hinted handoff
 

@@ -361,3 +361,89 @@ curl -s http://127.0.0.1:7070/v1/cluster
 
 Code: `crates/tidekv-node/src/membership.rs` (merge rules, liveness, rings) and `gossip.rs`
 (join handshake, gossip rounds).
+
+## Replication: keeping N copies
+
+**The problem.** A machine can die at any moment, so every key is stored on N nodes (its
+replica list from the ring, N = `--replication-factor`, default 3). The questions are how a
+write reaches all of them, and what happens when some do not answer.
+
+### Any node can coordinate
+
+A client can send any request to any node. That node becomes the request's **coordinator**:
+
+1. It works out the key's replica list from the ring.
+2. It forwards the request to those replicas over the peer API, or handles it locally if it is
+   one of them.
+
+The client does not need to know where data lives. Any node, or any load balancer in front of
+the nodes, works.
+
+### Consistency levels: how many must answer
+
+Each request names a **consistency level**: how many replicas must confirm before the
+coordinator answers.
+
+| Level | Replicas needed (N = 3) | Good for |
+|---|---|---|
+| `one` | 1 | lowest latency, highest availability, may read stale data |
+| `quorum` (default) | 2 (a majority) | balanced: tolerates one node down, reads see the latest write |
+| `all` | 3 | every copy confirmed; fails if any replica is down |
+
+A write is sent to **every** replica in parallel. The coordinator answers as soon as the
+level is met, while the slower replicas still receive the write in the background. A read
+asks every live replica, answers once enough have replied, and returns the version with the
+highest timestamp.
+
+### Why `quorum` + `quorum` reads your writes (R + W > N)
+
+With N = 3, a quorum write is confirmed by 2 replicas (W = 2) and a quorum read asks 2
+replicas (R = 2). Since 2 + 2 > 3, any two replicas you read from share at least one replica
+with any two that confirmed the write, so the read always meets the newest write.
+
+**Worked example** (the test `quorum_read_after_quorum_write_sees_it_through_every_node`):
+
+```
+             replica A    replica B    replica C
+write v1       v1           v1           v1        (at "all")
+C is cut off   v1           v1           v1   ✂
+write v2       v2 ✓         v2 ✓         v1        quorum met by A and B; C missed it
+C is back      v2           v2           v1
+read via C:    C asks everyone and uses the first 2 answers.
+               Any 2 answers include A or B, so the newest version, v2, wins.
+```
+
+The test reads at `quorum` through every node, including the stale one, and always gets `v2`.
+
+### Strict quorum: the trade-off
+
+The original Dynamo paper used a **sloppy quorum**: if a replica was down, a write could be
+stored on some other healthy node and still count towards W. That accepts more writes during
+failures, but the R + W > N guarantee breaks, because the stand-in node is not one a later
+read will ask. TideKV uses a **strict quorum**: only real replicas count. Writes for down
+replicas are kept as hints (next section), but hints never count. In CAP terms, `quorum`
+picks consistency over availability: with 2 of 3 replicas down, quorum requests fail with
+`503 insufficient_replicas`, while `one` still works.
+
+A failed write (`503`/`504`) may still have reached some replicas. Retrying is safe: the retry
+gets a newer timestamp and wins.
+
+### Read repair
+
+When a read sees that some replicas answered with an older version, the coordinator sends
+them the newest one in the background, after replying to the client. Data that is read often
+heals itself. Data that is rarely read is covered by anti-entropy repair.
+
+### Clock skew and causality
+
+The clock-skew test runs node 0 with a clock **one minute ahead**:
+
+1. A write through node 0 gets a timestamp one minute in the future.
+2. Node 1, whose clock is correct, stores that write as a replica. Its hybrid logical clock
+   jumps past that timestamp.
+3. A later overwrite through node 1 is therefore newer, and wins.
+
+With the clock step disabled, the same test fails: the overwrite gets an older timestamp and
+loses.
+
+Code: `crates/tidekv-node/src/coordinator.rs`.

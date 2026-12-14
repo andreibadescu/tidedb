@@ -21,6 +21,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/internal/v1/ping", get(|| async { "pong" }))
         .route(GOSSIP, post(gossip))
         .route(JOIN, post(join))
+        .route(WRITE, post(replica_write))
+        .route(READ, post(replica_read))
         .layer(DefaultBodyLimit::max(256 * 1024 * 1024))
         .with_state(shared)
 }
@@ -67,6 +69,20 @@ async fn gossip(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
 async fn join(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
     handle(&shared, body, |node, req: JoinRequest| async move {
         Ok(node.handle_join(req))
+    })
+    .await
+}
+
+async fn replica_write(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
+    handle(&shared, body, |node, req: ReplicaWrite| async move {
+        node.handle_replica_write(req).await
+    })
+    .await
+}
+
+async fn replica_read(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
+    handle(&shared, body, |node, req: ReplicaRead| async move {
+        node.handle_replica_read(req).await
     })
     .await
 }

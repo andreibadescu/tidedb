@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use tidekv_storage::Engine;
 use tidekv_types::api::{ClusterStatus, MemberStatus};
-use tidekv_types::{Consistency, Hlc, Record, Timestamp};
+use tidekv_types::{Hlc, Record, Timestamp};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -175,29 +175,6 @@ impl Node {
             .await
             .map_err(|e| RequestError::Internal(e.to_string()))?
             .map_err(RequestError::from)
-    }
-
-    /// Writes a value (`Some`) or a tombstone (`None`).
-    pub async fn write(
-        &self,
-        key: Vec<u8>,
-        value: Option<Vec<u8>>,
-        _cl: Consistency,
-    ) -> Result<WriteOutcome, RequestError> {
-        let ts = self.hlc.now();
-        let record = Record { key, ts, value };
-        record.validate()?;
-        self.local_put(vec![record]).await?;
-        Ok(WriteOutcome { ts, acks: 1 })
-    }
-
-    /// Reads the newest version of a key.
-    pub async fn read(
-        &self,
-        key: Vec<u8>,
-        _cl: Consistency,
-    ) -> Result<Option<Record>, RequestError> {
-        self.local_get(key).await
     }
 
     pub fn cluster_status(&self) -> ClusterStatus {

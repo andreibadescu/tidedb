@@ -5,6 +5,7 @@
 
 pub mod api;
 pub mod config;
+mod coordinator;
 pub mod error;
 mod gossip;
 mod http;
