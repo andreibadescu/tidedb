@@ -62,9 +62,9 @@
 
 ## 8. Hinted handoff
 
-- [ ] 8.1 Implement the on-disk hint store (`hints/<target>.log`, CRC framing, creation time, per-target size cap, expiry after `max_hint_window`) and store hints for down or timed-out replicas without counting them towards the consistency level; verify unit tests for append/replay, size cap and expiry
-- [ ] 8.2 Implement the hint delivery loop for targets that are `up`, with deletion after acknowledgement; verify cluster tests for "missed write is delivered after recovery" (within 30 s) and "hints survive coordinator restart"
-- [ ] 8.3 Add the "delete while a replica is down" test (hint or repair removes the old value; quorum reads return not found) and write the hinted-handoff section of `docs/architecture.md`; verify the test passes
+- [x] 8.1 Implement the on-disk hint store (`hints/<target>.log`, CRC framing, creation time, per-target size cap, expiry after `max_hint_window`) and store hints for down or timed-out replicas without counting them towards the consistency level; verify unit tests for append/replay, size cap and expiry
+- [x] 8.2 Implement the hint delivery loop for targets that are `up`, with deletion after acknowledgement; verify cluster tests for "missed write is delivered after recovery" (within 30 s) and "hints survive coordinator restart"
+- [x] 8.3 Add the "delete while a replica is down" test (hint or repair removes the old value; quorum reads return not found) and write the hinted-handoff section of `docs/architecture.md`; verify the test passes
 
 ## 9. Anti-entropy repair and cleanup
 

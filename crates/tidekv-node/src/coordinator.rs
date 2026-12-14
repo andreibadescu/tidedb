@@ -253,7 +253,50 @@ impl Node {
     }
 
     /// Keeps a write for a replica that could not be reached.
-    pub(crate) fn store_hint(&self, _target: Uuid, _record: Record) {}
+    pub(crate) fn store_hint(&self, target: Uuid, record: Record) {
+        if target != self.id {
+            self.hints.append(target, record, self.hlc.wall_ms());
+        }
+    }
+
+    /// Delivers waiting hints to every target that is up again.
+    pub(crate) async fn deliver_hints(&self) {
+        use crate::membership::Status;
+        for target in self.hints.targets() {
+            match self.membership.get(target) {
+                None => self.hints.drop_target(target),
+                Some(m) if m.state.status == Status::Left => self.hints.drop_target(target),
+                Some(m) if !m.alive => {}
+                Some(_) => {
+                    if let Err(e) = self.deliver_hints_to(target).await {
+                        tracing::debug!(target = %Node::short_id(target), error = %e, "hint delivery failed; will retry");
+                    }
+                }
+            }
+        }
+    }
+
+    async fn deliver_hints_to(&self, target: Uuid) -> Result<(), RequestError> {
+        let loaded = self
+            .hints
+            .load(target, self.hlc.wall_ms())
+            .map_err(|e| RequestError::Internal(e.to_string()))?;
+        if loaded.expired > 0 {
+            tracing::warn!(target = %Node::short_id(target), expired = loaded.expired, "dropped hints older than the hint window; repair will fix them");
+        }
+        let total = loaded.records.len();
+        for batch in loaded.records.chunks(100) {
+            self.replicate_to(target, batch.to_vec(), self.config.request_timeout())
+                .await?;
+        }
+        self.hints
+            .commit(target)
+            .map_err(|e| RequestError::Internal(e.to_string()))?;
+        if total > 0 {
+            tracing::info!(target = %Node::short_id(target), hints = total, "delivered hints");
+        }
+        Ok(())
+    }
 }
 
 fn peer_error(e: PeerError) -> RequestError {

@@ -447,3 +447,38 @@ With the clock step disabled, the same test fails: the overwrite gets an older t
 loses.
 
 Code: `crates/tidekv-node/src/coordinator.rs`.
+
+## Hinted handoff
+
+**The problem.** When a replica is down for a few minutes (a restart, a deploy, a network
+blip), it misses writes. Something has to catch it up when it returns.
+
+**The idea.** The coordinator keeps a note, a **hint**: "this write was meant for node C".
+When C is back, the coordinator delivers its hints.
+
+- A hint is stored when the coordinator already knows the replica is down, or when sending to
+  it fails or times out.
+- Hints live on disk in `hints/<target-node-id>.log`, using the same checksummed format as the
+  write-ahead log. They survive a restart of the coordinator.
+- Every `--hint-interval-ms` (10 s), a background loop delivers hints to every target that is
+  up again, in batches. A hint file is deleted only after the target confirms. If delivery
+  fails, it is retried next round.
+- **Hints never count towards the consistency level.** A `quorum` write with one replica down
+  is acknowledged by the two live replicas. The hint is extra (see *strict quorum* above).
+
+**Limits.** Hints are a fast path, not the guarantee:
+
+- Hints older than `--max-hint-window-secs` (3 hours) are dropped. After a long outage it is
+  cheaper to compare data than to replay hours of writes.
+- Each target's hint file is capped at `--max-hint-bytes` (64 MiB), so a long outage cannot
+  fill the coordinator's disk.
+- Hints are not fsynced. Losing some in a power cut is acceptable.
+
+Whatever hints miss, anti-entropy repair (next section) fixes. Cassandra makes the same split:
+`max_hint_window` plus repair.
+
+**Deletes travel as hints too.** A delete is a tombstone write, so a replica that was down
+during a delete gets the tombstone when it returns. It does not hand the old value back. The
+test `delete_while_a_replica_is_down_stays_deleted` checks this.
+
+Code: `crates/tidekv-node/src/hints.rs` and the delivery loop in `coordinator.rs`.

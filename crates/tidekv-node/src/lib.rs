@@ -8,6 +8,7 @@ pub mod config;
 mod coordinator;
 pub mod error;
 mod gossip;
+pub mod hints;
 mod http;
 pub mod identity;
 pub mod logging;

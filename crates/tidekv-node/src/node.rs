@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::config::Config;
 use crate::error::RequestError;
+use crate::hints::HintStore;
 use crate::identity::Identity;
 use crate::membership::{MemberState, Membership, RingChange, Status};
 use crate::ring::tokens_for;
@@ -37,6 +38,7 @@ pub struct Node {
     pub storage: Arc<Engine>,
     pub membership: Arc<Membership>,
     pub transport: Arc<Transport>,
+    pub hints: HintStore,
     identity: Mutex<Identity>,
     exit: CancellationToken,
     /// Cancelled when the node stops; background loops watch it.
@@ -58,7 +60,7 @@ pub(crate) struct NodeParts {
 }
 
 impl Node {
-    pub(crate) fn new(parts: NodeParts) -> Arc<Self> {
+    pub(crate) fn new(parts: NodeParts) -> std::io::Result<Arc<Self>> {
         let id = &parts.identity;
         let me = MemberState {
             id: id.node_id,
@@ -80,8 +82,14 @@ impl Node {
             parts.config.failure_timeout(),
             Duration::from_secs(parts.config.left_retention_secs),
         );
-        Arc::new(Node {
+        let hints = HintStore::open(
+            &parts.config.data_dir.join("hints"),
+            parts.config.max_hint_bytes,
+            parts.config.max_hint_window_secs * 1000,
+        )?;
+        Ok(Arc::new(Node {
             membership: Arc::new(membership),
+            hints,
             transport: parts.transport,
             exit: parts.exit,
             id: parts.identity.node_id,
@@ -95,7 +103,7 @@ impl Node {
             stop: CancellationToken::new(),
             tasks: Mutex::new(JoinSet::new()),
             warnings: Mutex::new(Vec::new()),
-        })
+        }))
     }
 
     pub fn identity(&self) -> Identity {
@@ -134,6 +142,12 @@ impl Node {
     }
 
     pub(crate) fn start_background(self: &Arc<Self>) {
+        self.spawn_loop("hints", |node| async move {
+            loop {
+                tokio::time::sleep(node.config.hint_interval()).await;
+                node.deliver_hints().await;
+            }
+        });
         self.spawn_loop("identity", |node| async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(10)).await;

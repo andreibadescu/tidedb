@@ -303,7 +303,7 @@ async fn startup(
         storage: Arc::new(storage),
         exit: shared.exit.clone(),
         transport: opts.transport.unwrap_or_else(|| Arc::new(Transport::new())),
-    });
+    })?;
     if let Some(last) = previous_last_seen_ms {
         node.check_downtime(last);
     }
