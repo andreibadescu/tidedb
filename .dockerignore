@@ -1,0 +1,14 @@
+# Only the Cargo workspace is needed to build the image.
+target
+.cluster
+.git
+.github
+.devin
+.agents
+data
+deploy
+docs
+openspec
+scripts
+*.md
+!crates/**/*.md

@@ -15,15 +15,15 @@
 
 ## 3. Container image
 
-- [ ] 3.1 Add `Dockerfile` (multi-stage, digest-pinned bases, cache mounts, non-root UID 10001, env defaults, volume, health check, OCI labels) and `.dockerignore`; verify `docker build -t tidekv:local .` succeeds and the image is under 150 MB
-- [ ] 3.2 Verify the image behaviour: starts as UID 10001 with `--read-only` and a volume, becomes `healthy`, fails clearly without `TIDEKV_ADVERTISE`, and keeps data across `docker stop` (exit 0) and a new container; record the commands and results in `docs/deployment.md`
+- [x] 3.1 Add `Dockerfile` (multi-stage, digest-pinned bases, cache mounts, non-root UID 10001, env defaults, volume, health check, OCI labels) and `.dockerignore`; verify `docker build -t tidekv:local .` succeeds and the image is under 150 MB
+- [x] 3.2 Verify the image behaviour: starts as UID 10001 with `--read-only` and a volume, becomes `healthy`, fails clearly without `TIDEKV_ADVERTISE`, and keeps data across `docker stop` (exit 0) and a new container; record the commands and results in `docs/deployment.md`
 
 ## 4. Local stack and monitoring
 
-- [ ] 4.1 Add Prometheus alert rules (`deploy/prometheus/alerts.yml`) with severity, summary and runbook links; verify `promtool check rules` passes
-- [ ] 4.2 Add the Grafana dashboard JSON and provisioning files; verify every metric used in its queries appears in a real `/metrics` scrape
-- [ ] 4.3 Add `deploy/compose/docker-compose.yml` (3 nodes, Prometheus, Grafana, named volumes, host ports 7070/7080/7090/9090/3000); verify `docker compose up -d --wait` gives 3 healthy nodes, 3 members up, 3 Prometheus targets up, rules loaded and the dashboard served by Grafana's API
-- [ ] 4.4 Verify the failure demo: stop `tidekv-2`, write at quorum successfully, see the target down and `TideKVNodeDown` firing; then restart it and tear the stack down
+- [x] 4.1 Add Prometheus alert rules (`deploy/prometheus/alerts.yml`) with severity, summary and runbook links; verify `promtool check rules` passes
+- [x] 4.2 Add the Grafana dashboard JSON and provisioning files; verify every metric used in its queries appears in a real `/metrics` scrape
+- [x] 4.3 Add `deploy/compose/docker-compose.yml` (3 nodes, Prometheus, Grafana, named volumes, host ports 7070/7080/7090/9090/3000); verify `docker compose up -d --wait` gives 3 healthy nodes, 3 members up, 3 Prometheus targets up, rules loaded and the dashboard served by Grafana's API
+- [x] 4.4 Verify the failure demo: stop `tidekv-2`, write at quorum successfully, see the target down and `TideKVNodeDown` firing; then restart it and tear the stack down
 
 ## 5. Helm chart
 

@@ -1,0 +1,35 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "tidekv.fullname" . }}
+  labels:
+    {{- include "tidekv.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    {{- include "tidekv.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+---
+# Headless service: stable DNS names for every pod (pod-N.<name>-peer.<ns>.svc), including
+# pods that are not ready yet, so seeds resolve while the cluster is still forming.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "tidekv.peerService" . }}
+  labels:
+    {{- include "tidekv.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "tidekv.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: peer
+      port: {{ .Values.peer.port }}
+      targetPort: peer
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http

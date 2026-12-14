@@ -1,0 +1,9 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+rule_files:
+  - /etc/prometheus/alerts.yml
+scrape_configs:
+  - job_name: tidekv
+    static_configs:
+      - targets: [tidekv-1:7070, tidekv-2:7070, tidekv-3:7070]

@@ -1,0 +1,99 @@
+# A complete local TideKV environment: a 3-node cluster, Prometheus (with the alert rules)
+# and Grafana (with the TideKV dashboard).
+#
+#   cd deploy/compose && docker compose up -d --build --wait
+#   tidekv cluster status                 # node 1 is on 127.0.0.1:7070 (nodes 2, 3: 7080, 7090)
+#   open http://127.0.0.1:3000            # Grafana (anonymous viewer)  /  http://127.0.0.1:9090 Prometheus
+#   docker compose down -v                # stop and delete all data
+#
+# Ports are bound to 127.0.0.1 only.
+name: tidekv
+
+x-tidekv: &tidekv
+  image: ${TIDEKV_IMAGE:-tidekv:local}
+  build:
+    context: ../..
+  restart: unless-stopped
+  read_only: true
+  stop_grace_period: 30s
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+
+x-tidekv-env: &tidekv-env
+  TIDEKV_CLUSTER_NAME: tidekv
+  TIDEKV_SEEDS: tidekv-1:7071
+  TIDEKV_REPLICATION_FACTOR: "3"
+
+services:
+  tidekv-1:
+    <<: *tidekv
+    hostname: tidekv-1
+    environment:
+      <<: *tidekv-env
+      TIDEKV_ADVERTISE: tidekv-1:7071
+      TIDEKV_ADVERTISE_CLIENT: 127.0.0.1:7070
+    ports: ["127.0.0.1:7070:7070"]
+    volumes: ["tidekv-1:/var/lib/tidekv"]
+
+  tidekv-2:
+    <<: *tidekv
+    hostname: tidekv-2
+    environment:
+      <<: *tidekv-env
+      TIDEKV_ADVERTISE: tidekv-2:7071
+      TIDEKV_ADVERTISE_CLIENT: 127.0.0.1:7080
+    ports: ["127.0.0.1:7080:7070"]
+    volumes: ["tidekv-2:/var/lib/tidekv"]
+
+  tidekv-3:
+    <<: *tidekv
+    hostname: tidekv-3
+    environment:
+      <<: *tidekv-env
+      TIDEKV_ADVERTISE: tidekv-3:7071
+      TIDEKV_ADVERTISE_CLIENT: 127.0.0.1:7090
+    ports: ["127.0.0.1:7090:7070"]
+    volumes: ["tidekv-3:/var/lib/tidekv"]
+
+  prometheus:
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=2d
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    ports: ["127.0.0.1:9090:9090"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9090/-/ready"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:13.2.7@sha256:9fd7619deb8923fc422f2183c3f82fc8dc2f668fd2b54b087336f597cfd92b0d
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/tidekv.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - ../grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["127.0.0.1:3000:3000"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      retries: 30
+    depends_on: [prometheus]
+    restart: unless-stopped
+
+volumes:
+  tidekv-1:
+  tidekv-2:
+  tidekv-3:
+  prometheus-data:

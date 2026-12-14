@@ -1,0 +1,189 @@
+{{- $fullname := include "tidekv.fullname" . -}}
+{{- $peer := include "tidekv.peerService" . -}}
+{{- $domain := printf "%s.$(POD_NAMESPACE).svc.%s" $peer .Values.clusterDomain -}}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "tidekv.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  serviceName: {{ $peer }}
+  podManagementPolicy: {{ .Values.podManagementPolicy }}
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      {{- include "tidekv.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "tidekv.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        {{- if .Values.metrics.podAnnotations }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.service.port | quote }}
+        prometheus.io/path: /metrics
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: tidekv
+          image: {{ include "tidekv.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 7070
+            - name: peer
+              containerPort: 7071
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            # Each pod advertises its stable DNS name. Pod 0 is the seed; it finds its own
+            # address in the seed list and starts the cluster, the others join through it.
+            - name: TIDEKV_ADVERTISE
+              value: "$(POD_NAME).{{ $domain }}:7071"
+            - name: TIDEKV_ADVERTISE_CLIENT
+              value: "$(POD_NAME).{{ $domain }}:7070"
+            - name: TIDEKV_SEEDS
+              value: "{{ $fullname }}-0.{{ $domain }}:7071"
+            - name: TIDEKV_LISTEN
+              value: "0.0.0.0:7070"
+            - name: TIDEKV_PEER_LISTEN
+              value: "0.0.0.0:7071"
+            - name: TIDEKV_DATA_DIR
+              value: /var/lib/tidekv
+            - name: TIDEKV_CLUSTER_NAME
+              value: {{ .Values.cluster.name | quote }}
+            - name: TIDEKV_REPLICATION_FACTOR
+              value: {{ .Values.cluster.replicationFactor | quote }}
+            - name: TIDEKV_VNODES
+              value: {{ .Values.cluster.vnodes | quote }}
+            - name: TIDEKV_WAL_SYNC
+              value: {{ .Values.config.walSync | quote }}
+            - name: TIDEKV_LOG_FORMAT
+              value: {{ .Values.config.logFormat | quote }}
+            - name: TIDEKV_LOG_LEVEL
+              value: {{ .Values.config.logLevel | quote }}
+            - name: TIDEKV_REQUEST_TIMEOUT_MS
+              value: {{ .Values.config.requestTimeoutMs | quote }}
+            - name: TIDEKV_GOSSIP_INTERVAL_MS
+              value: {{ .Values.config.gossipIntervalMs | quote }}
+            - name: TIDEKV_FAILURE_TIMEOUT_MS
+              value: {{ .Values.config.failureTimeoutMs | quote }}
+            - name: TIDEKV_HINT_INTERVAL_MS
+              value: {{ .Values.config.hintIntervalMs | quote }}
+            - name: TIDEKV_REPAIR_INTERVAL_SECS
+              value: {{ .Values.config.repairIntervalSecs | quote }}
+            - name: TIDEKV_GC_GRACE_SECS
+              value: {{ .Values.config.gcGraceSecs | quote }}
+            - name: TIDEKV_DRAIN_TIMEOUT_MS
+              value: {{ .Values.config.drainTimeoutMs | quote }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          # Liveness passes while storage recovers, so a long WAL replay is not killed.
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 2
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ .Values.preStopSleepSeconds }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/tidekv
+      {{- if eq .Values.antiAffinity "soft" }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "tidekv.selectorLabels" . | nindent 20 }}
+      {{- else if eq .Values.antiAffinity "hard" }}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  {{- include "tidekv.selectorLabels" . | nindent 18 }}
+      {{- else if .Values.affinity }}
+      affinity:
+        {{- toYaml .Values.affinity | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if not .Values.persistence.enabled }}
+      volumes:
+        - name: data
+          emptyDir: {}
+      {{- end }}
+  {{- if .Values.persistence.enabled }}
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "tidekv.selectorLabels" . | nindent 10 }}
+      spec:
+        accessModes:
+          {{- toYaml .Values.persistence.accessModes | nindent 10 }}
+        {{- if .Values.persistence.storageClass }}
+        storageClassName: {{ .Values.persistence.storageClass | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.persistence.size }}
+  {{- end }}
