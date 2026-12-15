@@ -72,6 +72,10 @@ pub struct RestoreArgs {
     /// Only load; do not read every key back.
     #[arg(long)]
     pub no_verify: bool,
+    /// Directory for the files downloaded from object storage, deleted afterwards; it needs
+    /// as much free space as the backup [default: $TMPDIR or /tmp].
+    #[arg(long, value_name = "DIR")]
+    pub work_dir: Option<PathBuf>,
     #[command(flatten)]
     pub s3: S3Args,
 }
@@ -328,6 +332,20 @@ pub async fn snapshot(nodes: &Nodes, dest: Location, args: SnapshotArgs) -> anyh
             not_up.join(", ")
         );
     }
+    // The CLI reaches every member at the client address it advertises.
+    for m in &members {
+        let host = m
+            .address
+            .rsplit_once(':')
+            .map_or(m.address.as_str(), |(h, _)| h);
+        if matches!(host, "0.0.0.0" | "[::]" | "::" | "") {
+            bail!(
+                "node {} advertises the client address {}, which other machines cannot reach; start it with --advertise-client",
+                m.node_id,
+                m.address
+            );
+        }
+    }
     // Claim the name at the destination before touching the nodes.
     match &dest {
         Location::Dir(dir) => {
@@ -371,8 +389,19 @@ pub async fn snapshot(nodes: &Nodes, dest: Location, args: SnapshotArgs) -> anyh
     .await;
     let mut taken = Vec::new();
     let mut failure = None;
-    for r in results {
+    for (r, m) in results.into_iter().zip(&members) {
         match r {
+            // A node that answers for another address (two members advertising the same
+            // client address) would make the backup miss a node.
+            Ok(info) if info.node_id != m.node_id => {
+                failure = Some(anyhow!(
+                    "{} answered as node {}, but the cluster lists node {} there; check each node's --advertise-client",
+                    m.address,
+                    info.node_id,
+                    m.node_id
+                ));
+                taken.push(info);
+            }
             Ok(info) => taken.push(info),
             Err(e) => failure = Some(e),
         }
@@ -382,10 +411,10 @@ pub async fn snapshot(nodes: &Nodes, dest: Location, args: SnapshotArgs) -> anyh
         None => copy_backup(nodes, &dest, &name, &status, &members, &taken).await,
     };
     if !args.keep {
-        for info in &taken {
-            let Some(m) = members.iter().find(|m| m.node_id == info.node_id) else {
-                continue;
-            };
+        for m in taken
+            .iter()
+            .filter_map(|i| members.iter().find(|m| m.node_id == i.node_id))
+        {
             let url = format!("{}/v1/admin/snapshots/{name}", nodes.url_of(&m.address));
             if let Err(e) = nodes
                 .send(nodes.http.delete(url), "deleting the node snapshot")
@@ -540,11 +569,24 @@ pub async fn restore(nodes: &Nodes, src: Location, args: RestoreArgs) -> anyhow:
     }
 
     // Fetch (from object storage) and check every file before loading anything.
-    let work = TempDir(std::env::temp_dir().join(format!(
-        "tidedb-restore-{}-{}",
-        std::process::id(),
-        now_ms()
-    )));
+    let work = TempDir(
+        args.work_dir
+            .clone()
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!(
+                "tidedb-restore-{}-{}",
+                std::process::id(),
+                now_ms()
+            )),
+    );
+    if matches!(src, Location::S3(_)) {
+        std::fs::create_dir_all(&work.0).with_context(|| {
+            format!(
+                "cannot create the work directory {}; choose a writable one with --work-dir",
+                work.0.display()
+            )
+        })?;
+    }
     let mut dirs = Vec::new();
     for node in &backup.nodes {
         let dir = match &src {

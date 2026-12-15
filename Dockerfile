@@ -64,9 +64,13 @@ LABEL org.opencontainers.image.title="TideDB" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0"
 # Apply Debian security updates: the pinned base image is a snapshot, and the image scan in CI
-# fails on fixable critical/high vulnerabilities.
+# fails on fixable critical/high vulnerabilities. CA certificates let the CLI reach object
+# storage over HTTPS (tidedb cluster snapshot --to s3://...). Not version-pinned: Debian drops
+# superseded versions, and the upgrade above already takes the current ones.
+# hadolint ignore=DL3008
 RUN apt-get update \
  && apt-get upgrade -y --no-install-recommends \
+ && apt-get install -y --no-install-recommends ca-certificates \
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/*
 RUN groupadd --system --gid 10001 tidedb \

@@ -427,6 +427,26 @@ async fn cluster_snapshot_refuses_a_down_node() {
 }
 
 #[tokio::test]
+async fn unreachable_advertised_address_is_refused() {
+    let c = Cluster::start_with(1, |cfg| cfg.advertise_client = Some("0.0.0.0:7070".into())).await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = tidedb(
+        &c.addr(0),
+        &["cluster", "snapshot", "--to", dir.path().to_str().unwrap()],
+        &[],
+    )
+    .await;
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    assert!(
+        out.stderr.contains("0.0.0.0:7070") && out.stderr.contains("--advertise-client"),
+        "{}",
+        out.stderr
+    );
+    assert!(c.snapshots(0).is_empty());
+    c.shutdown().await;
+}
+
+#[tokio::test]
 async fn restore_into_a_new_cluster() {
     let source = Cluster::start(3).await;
     let expected = write_data(&source, None).await;
@@ -777,13 +797,25 @@ async fn cluster_snapshot_to_object_storage() {
     source.shutdown().await;
 
     let target = Cluster::start_with(4, auth).await;
+    let work = tempfile::tempdir().unwrap();
     let out = tidedb(
         &target.addr(0),
-        &["restore", "--from", "s3://backups/tidedb/prod/b1"],
+        &[
+            "restore",
+            "--from",
+            "s3://backups/tidedb/prod/b1",
+            "--work-dir",
+            work.path().to_str().unwrap(),
+        ],
         &env,
     )
     .await;
     assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        std::fs::read_dir(work.path()).unwrap().count(),
+        0,
+        "the downloaded files are deleted"
+    );
     assert!(out.stdout.contains("verified 300 keys"), "{}", out.stdout);
     check_reads(&target.addr(3), &expected, Some("t-admin")).await;
     {
