@@ -140,6 +140,8 @@ pub struct Metrics {
     pub replica_requests: CounterVec,
     /// Failed or timed-out TLS handshakes by API (`client`, `peer`); only APIs that use TLS.
     pub tls_handshake_failures: CounterVec,
+    /// Client requests refused by authentication, by reason; only with a token file.
+    pub auth_failures: CounterVec,
     pub hints_stored: Counter,
     pub hints_delivered: Counter,
     pub hints_dropped: Counter,
@@ -164,6 +166,7 @@ impl Metrics {
             request_duration: HistogramVec::new(LATENCY_BUCKETS),
             replica_requests: CounterVec::default(),
             tls_handshake_failures: CounterVec::default(),
+            auth_failures: CounterVec::default(),
             hints_stored: Counter::default(),
             hints_delivered: Counter::default(),
             hints_dropped: Counter::default(),
@@ -230,6 +233,17 @@ impl Metrics {
                 &[("api", &l[0])],
                 v as f64,
             );
+        }
+        let auth_failures = self.auth_failures.snapshot();
+        if !auth_failures.is_empty() {
+            out.family(
+                "tidedb_auth_failures_total",
+                "counter",
+                "Client requests refused by authentication, by reason (missing, invalid or forbidden).",
+            );
+            for (l, v) in auth_failures {
+                out.sample("tidedb_auth_failures_total", &[("reason", &l[0])], v as f64);
+            }
         }
         let counters: [(&str, &str, &Counter); 8] = [
             (

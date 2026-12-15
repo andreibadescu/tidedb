@@ -178,6 +178,11 @@ pub struct Config {
     #[arg(long, env = "TIDEDB_TLS_CA")]
     pub tls_ca: Option<PathBuf>,
 
+    /// Token file: turns on authentication of client requests. One token per line as `NAME ROLE
+    /// sha256:HEX`; re-read when it changes. Without it the client API is open.
+    #[arg(long, env = "TIDEDB_AUTH_TOKENS")]
+    pub auth_tokens: Option<PathBuf>,
+
     /// Log format.
     #[arg(long, env = "TIDEDB_LOG_FORMAT", value_enum, default_value_t = LogFormat::Text)]
     pub log_format: LogFormat,
@@ -284,6 +289,13 @@ impl Config {
             if needed && path.is_none() {
                 return Err(format!("--{name} is required with --tls {}", mode.name()));
             }
+        }
+        if self
+            .auth_tokens
+            .as_ref()
+            .is_some_and(|p| p.as_os_str().is_empty())
+        {
+            return bad("auth-tokens", &"", "expected the path of a token file");
         }
         Ok(())
     }

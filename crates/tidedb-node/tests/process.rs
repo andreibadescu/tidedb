@@ -92,6 +92,21 @@ fn wait_exit(child: &mut Child, timeout: Duration) -> std::process::ExitStatus {
     }
 }
 
+/// Waits for a node that should refuse to start. If it is still running after 10 seconds it is
+/// killed and the test fails, instead of waiting forever.
+fn wait_refused(mut child: Child) -> std::process::Output {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the node kept running instead of refusing to start");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.wait_with_output().unwrap()
+}
+
 #[tokio::test]
 async fn invalid_replication_factor_fails_fast() {
     let dir = tempfile::tempdir().unwrap();
@@ -146,7 +161,7 @@ async fn unreadable_tls_certificate_stops_the_node_before_it_listens() {
             ],
             &[],
         );
-        let out = child.wait_with_output().unwrap();
+        let out = wait_refused(child);
         assert!(!out.status.success());
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -159,6 +174,149 @@ async fn unreadable_tls_certificate_stops_the_node_before_it_listens() {
     }
 }
 
+/// A token file with one token per role; the token is `t-<role>`.
+fn write_token_file(path: &Path, roles: &[&str]) {
+    let lines: String = roles
+        .iter()
+        .map(|r| {
+            let hash = tidedb_node::auth::hash_field(&format!("t-{r}"));
+            format!("{r} {r} {hash}\n")
+        })
+        .collect();
+    std::fs::write(path, lines).unwrap();
+}
+
+/// The JSON log lines of a process that has exited.
+fn json_log(child: &mut Child) -> Vec<serde_json::Value> {
+    BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map(|l| serde_json::from_str(&l.unwrap()).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn invalid_token_file_stops_the_node_before_it_listens() {
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = dir.path().join("my-tokens");
+    let ok = tidedb_node::auth::hash_field("t-app");
+    let other = tidedb_node::auth::hash_field("t-boss");
+    std::fs::write(
+        &tokens,
+        format!("# NAME ROLE HASH\napp write {ok}\nboss owner {other}\n"),
+    )
+    .unwrap();
+    let (child, port) = spawn(
+        &dir.path().join("data"),
+        &["--auth-tokens", tokens.to_str().unwrap()],
+        &[],
+    );
+    let out = wait_refused(child);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("--auth-tokens")
+            && stderr.contains("my-tokens")
+            && stderr.contains("line 3")
+            && stderr.contains("'owner'"),
+        "{stderr}"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("TideDB node starting"), "{stdout}");
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+}
+
+#[tokio::test]
+async fn auth_without_tls_warns_about_what_stays_unprotected() {
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = dir.path().join("tokens");
+    write_token_file(&tokens, &["admin"]);
+    let mut s = start(
+        &dir.path().join("data"),
+        &[
+            "--auth-tokens",
+            tokens.to_str().unwrap(),
+            "--log-format",
+            "json",
+        ],
+    )
+    .await;
+    assert_eq!(s.client.get("k", None).await.status, 401);
+    sigterm(&s.child);
+    assert!(wait_exit(&mut s.child, Duration::from_secs(15)).success());
+    let warnings: Vec<String> = json_log(&mut s.child)
+        .into_iter()
+        .filter(|l| l["level"] == "WARN")
+        .map(|l| l["message"].as_str().unwrap().to_string())
+        .collect();
+    for expected in [
+        "tokens travel in plain text",
+        "the peer API is not authenticated",
+    ] {
+        assert!(
+            warnings.iter().any(|w| w.contains(expected)),
+            "no warning contains {expected:?}: {warnings:#?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn broken_token_file_is_logged_and_the_previous_tokens_keep_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = dir.path().join("tokens");
+    write_token_file(&tokens, &["monitor", "read"]);
+    let mut s = start(
+        &dir.path().join("data"),
+        &[
+            "--auth-tokens",
+            tokens.to_str().unwrap(),
+            "--log-format",
+            "json",
+        ],
+    )
+    .await;
+    let addr = s.client.base.trim_start_matches("http://").to_string();
+    let (read, monitor) = (
+        Client::with_token(&addr, "t-read"),
+        Client::with_token(&addr, "t-monitor"),
+    );
+    assert_eq!(read.get("k", None).await.status, 404);
+    // Replace the file atomically with one whose second line is broken.
+    let tmp = dir.path().join("tokens.new");
+    std::fs::write(&tmp, "ops admin sha256:1234\n").unwrap();
+    std::fs::rename(&tmp, &tokens).unwrap();
+    assert!(
+        eventually(Duration::from_secs(10), || {
+            let monitor = monitor.clone();
+            async move {
+                let scrape = monitor.get_path("/metrics").await.text();
+                common::sample(&scrape, "tidedb_auth_token_file_valid") == Some(0.0)
+            }
+        })
+        .await,
+        "the broken file was not noticed"
+    );
+    assert_eq!(
+        read.get("k", None).await.status,
+        404,
+        "previous token refused"
+    );
+    sigterm(&s.child);
+    assert!(wait_exit(&mut s.child, Duration::from_secs(15)).success());
+    let errors: Vec<String> = json_log(&mut s.child)
+        .into_iter()
+        .filter(|l| l["level"] == "ERROR")
+        .map(|l| l.to_string())
+        .collect();
+    assert_eq!(errors.len(), 1, "logged once: {errors:#?}");
+    assert!(
+        errors[0].contains("previous tokens stay in effect")
+            && errors[0].contains(tokens.to_str().unwrap())
+            && errors[0].contains("line 1"),
+        "{}",
+        errors[0]
+    );
+}
+
 #[tokio::test]
 async fn wrong_cluster_name_is_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -166,7 +324,7 @@ async fn wrong_cluster_name_is_refused() {
     sigterm(&s.child);
     assert!(wait_exit(&mut s.child, Duration::from_secs(15)).success());
     let (child, _) = spawn(dir.path(), &["--cluster-name", "staging"], &[]);
-    let out = child.wait_with_output().unwrap();
+    let out = wait_refused(child);
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(

@@ -97,6 +97,25 @@ impl Client {
         }
     }
 
+    /// A plain HTTP client that sends `Authorization: Bearer <token>` with every request.
+    pub fn with_token(addr: impl std::fmt::Display, token: &str) -> Self {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::AUTHORIZATION,
+            format!("Bearer {token}").parse().unwrap(),
+        );
+        let http = reqwest::Client::builder()
+            .tls_backend_preconfigured(tidedb_node::tls::plain_client_config())
+            .default_headers(headers)
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        Self {
+            http,
+            base: format!("http://{addr}"),
+        }
+    }
+
     /// An HTTPS client that trusts only the CA certificate(s) in `ca` (PEM).
     pub fn https(addr: impl std::fmt::Display, ca: &Path) -> Self {
         let mut roots = rustls::RootCertStore::empty();

@@ -66,6 +66,7 @@ and exits with code 2 and a message naming the bad setting if one is invalid.
 | `--tls-cert` | `TIDEDB_TLS_CERT` | none | The node's certificate chain, PEM. It must name every address the node is reached by. Required unless `--tls off` |
 | `--tls-key` | `TIDEDB_TLS_KEY` | none | The private key for --tls-cert, PEM. Required unless `--tls off` |
 | `--tls-ca` | `TIDEDB_TLS_CA` | none | CA certificate(s) that sign the cluster's node certificates, PEM. Required for `--tls peer` and `all` |
+| `--auth-tokens` | `TIDEDB_AUTH_TOKENS` | none | Token file: turns on authentication of client requests. One token per line as `NAME ROLE sha256:HEX`; re-read when it changes. Without it the client API is open. See [Authentication](#authentication) |
 | `--log-format` | `TIDEDB_LOG_FORMAT` | `text` | Log format |
 | `--log-level` | `TIDEDB_LOG_LEVEL` | $RUST_LOG, else info | Log level or filter, e.g. `info` or `tidedb_node=debug` |
 | `--unsafe-no-fsync` | `TIDEDB_UNSAFE_NO_FSYNC` | off | UNSAFE: never fsync. A power loss or OS crash loses data. For tests and throwaway clusters only |

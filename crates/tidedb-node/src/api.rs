@@ -18,7 +18,8 @@ use crate::node::Node;
 use crate::runtime::Shared;
 
 pub fn router(shared: Arc<Shared>) -> Router {
-    Router::new()
+    let auth = shared.auth.clone();
+    let router = Router::new()
         .route("/v1/kv/{key}", get(get_kv).put(put_kv).delete(delete_kv))
         .route("/v1/cluster", get(cluster_status))
         .route("/v1/admin/repair", post(admin_repair))
@@ -30,7 +31,15 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/health/ready", get(ready))
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(MAX_VALUE_LEN + 1))
-        .with_state(shared)
+        .with_state(shared);
+    // Added last, so it wraps every route and the fallback and runs before any handler.
+    match auth {
+        Some(auth) => router.layer(axum::middleware::from_fn_with_state(
+            auth,
+            crate::auth::require,
+        )),
+        None => router,
+    }
 }
 
 /// An error response: `{"error": {"code": "...", "message": "..."}}`.
@@ -83,7 +92,7 @@ async fn timed(
     result
 }
 
-fn error_response(status: StatusCode, code: &str, message: String) -> Response {
+pub(crate) fn error_response(status: StatusCode, code: &str, message: String) -> Response {
     json(
         status,
         &ErrorResponse {
@@ -276,6 +285,13 @@ async fn metrics(State(shared): State<Arc<Shared>>) -> Response {
         ],
         1.0,
     );
+    if let Some(auth) = &shared.auth {
+        out.gauge(
+            "tidedb_auth_token_file_valid",
+            "1 while the latest content of the token file is in use, 0 while a changed file that could not be loaded is ignored.",
+            if auth.file_valid() { 1.0 } else { 0.0 },
+        );
+    }
     if let Some(node) = shared.node() {
         node.render_metrics(&mut out);
     }

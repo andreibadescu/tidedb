@@ -15,7 +15,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 use uuid::Uuid;
 
-use crate::config::{Config, WalSync};
+use crate::auth::{Auth, TokenFile};
+use crate::config::{Config, TlsMode, WalSync};
 use crate::identity::Identity;
 use crate::metrics::Metrics;
 use crate::node::{Node, NodeParts};
@@ -35,6 +36,8 @@ pub struct Shared {
     decommissioned: AtomicBool,
     /// Cancelled when the node wants its process to exit (after a decommission).
     pub exit: CancellationToken,
+    /// Authentication of client requests (`--auth-tokens`), if on.
+    pub auth: Option<Arc<Auth>>,
 }
 
 impl Shared {
@@ -68,19 +71,26 @@ pub struct StartOptions {
     pub transport: Option<Arc<Transport>>,
 }
 
-/// A configuration with its identity and TLS files loaded: enough to set up logging before
-/// starting.
+/// A configuration with its identity, TLS files and token file loaded: enough to set up
+/// logging before starting.
 pub struct Prepared {
     pub config: Config,
     pub identity: Identity,
     pub previous_last_seen_ms: Option<u64>,
     pub tls: NodeTls,
+    pub tokens: Option<TokenFile>,
 }
 
-/// Validates the configuration, reads the TLS files and loads (or creates) the node identity.
+/// Validates the configuration, reads the TLS files and the token file, and loads (or creates)
+/// the node identity.
 pub fn prepare(config: Config) -> anyhow::Result<Prepared> {
     config.validate().map_err(anyhow::Error::msg)?;
     let tls = NodeTls::load(&config)?;
+    let tokens = config
+        .auth_tokens
+        .as_deref()
+        .map(TokenFile::load)
+        .transpose()?;
     let loaded =
         Identity::load_or_create(&config.data_dir, &config.cluster_name, SystemClock.now_ms())?;
     Ok(Prepared {
@@ -88,6 +98,7 @@ pub fn prepare(config: Config) -> anyhow::Result<Prepared> {
         identity: loaded.identity,
         previous_last_seen_ms: loaded.previous_last_seen_ms,
         tls,
+        tokens,
     })
 }
 
@@ -123,6 +134,7 @@ impl RunningNode {
             identity,
             previous_last_seen_ms,
             tls,
+            tokens,
         } = prepared;
         if opts.transport.is_none() {
             opts.transport = Some(Arc::new(Transport::with_tls(tls.peer_client.clone())));
@@ -149,15 +161,18 @@ impl RunningNode {
             .clone()
             .unwrap_or_else(|| client_addr.to_string());
 
+        let metrics = Arc::new(Metrics::new());
+        let auth = tokens.map(|file| Arc::new(Auth::new(file, metrics.clone())));
         let shared = Arc::new(Shared {
             node: OnceLock::new(),
-            metrics: Arc::new(Metrics::new()),
+            metrics,
             node_id: identity.node_id.to_string(),
             cluster: config.cluster_name.clone(),
             ready: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             decommissioned: AtomicBool::new(false),
             exit: CancellationToken::new(),
+            auth: auth.clone(),
         });
         let tls_server = |acceptor: Option<tokio_rustls::TlsAcceptor>, api: &'static str| {
             acceptor.map(|acceptor| {
@@ -170,7 +185,7 @@ impl RunningNode {
             })
         };
         let servers_stop = CancellationToken::new();
-        let servers = vec![
+        let mut servers = vec![
             http::serve(
                 client_listener,
                 api::router(shared.clone()),
@@ -195,10 +210,19 @@ impl RunningNode {
                 advertise = %advertise,
                 cluster = %config.cluster_name,
                 tls = ?config.tls,
+                auth = auth.is_some(),
                 generation = identity.generation,
                 "TideDB node starting"
-            )
+            );
+            if auth.is_some() {
+                warn_unprotected(config.tls);
+            }
         });
+        if let Some(auth) = auth {
+            servers.push(tokio::spawn(
+                auth.watch(servers_stop.clone()).instrument(span.clone()),
+            ));
+        }
 
         let node_id = identity.node_id;
         let startup = tokio::spawn(
@@ -297,6 +321,22 @@ impl RunningNode {
         if let Some(node) = self.shared.node() {
             node.abort();
         }
+    }
+}
+
+/// Says what authentication does not protect when TLS does not cover both APIs.
+fn warn_unprotected(tls: TlsMode) {
+    if !tls.client() {
+        tracing::warn!(
+            "--auth-tokens without client TLS (--tls client or all): tokens travel in plain text \
+             and anyone on the network path can copy them"
+        );
+    }
+    if !tls.peer() {
+        tracing::warn!(
+            "--auth-tokens without peer TLS (--tls peer or all): the peer API is not \
+             authenticated, so anything that reaches the peer port can read and write replicas"
+        );
     }
 }
 

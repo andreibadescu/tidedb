@@ -2,8 +2,8 @@
 
 ## 1. Node
 
-- [ ] 1.1 Add `ring` as a direct dependency (the version already in `Cargo.lock`) and the `auth` module: token file parsing with line numbers, roles, hashing, the role each method and path needs; verify with unit tests
-- [ ] 1.2 Add `--auth-tokens`, load the file at startup, the middleware on the client API (401, 403, logs), the metrics, the startup warning and the reload task; verify with `tests/auth.rs` and process tests, and break the role check once to confirm a test fails
+- [x] 1.1 Add `ring` as a direct dependency (the version already in `Cargo.lock`) and the `auth` module: token file parsing with line numbers, roles, hashing, the role each method and path needs; verify with unit tests
+- [x] 1.2 Add `--auth-tokens`, load the file at startup, the middleware on the client API (401, 403, logs), the metrics, the startup warning and the reload task; verify with `tests/auth.rs` and process tests, and break the role check once to confirm a test fails
 - [ ] 1.3 Refuse a `--tls-key` that other users can read (root-owned keys may be group-readable) and write test keys with mode 0600; verify with unit tests of the rule and a process test
 
 ## 2. CLI

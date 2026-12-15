@@ -4,6 +4,7 @@
 //! around it, and the integration tests start several of them in one process.
 
 pub mod api;
+pub mod auth;
 pub mod config;
 mod coordinator;
 pub mod error;
