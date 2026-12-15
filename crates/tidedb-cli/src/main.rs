@@ -149,16 +149,21 @@ pub fn base_url(node: &str) -> String {
 }
 
 /// The token to send: `TIDEDB_TOKEN`, or the content of `--token-file`, without surrounding
-/// whitespace. Both at once is an error, so a stale variable never silently wins.
+/// whitespace. Both at once is an error, so a stale variable never silently wins. An empty (or
+/// whitespace-only) `TIDEDB_TOKEN` counts as unset, so `TIDEDB_TOKEN=` in an environment file
+/// means "no token".
 pub fn token(token_file: Option<&Path>) -> anyhow::Result<Option<String>> {
-    let from_env = std::env::var("TIDEDB_TOKEN").ok().filter(|t| !t.is_empty());
+    let from_env = std::env::var("TIDEDB_TOKEN")
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
     match (from_env, token_file) {
         (Some(_), Some(_)) => {
             anyhow::bail!("set either TIDEDB_TOKEN or --token-file (TIDEDB_TOKEN_FILE), not both")
         }
-        (Some(t), None) => Ok(Some(t.trim().to_string())),
+        (Some(t), None) => Ok(Some(t)),
         (None, Some(path)) => {
-            let text = std::fs::read_to_string(path)
+            let text = read_token_file(path)
                 .with_context(|| format!("cannot read --token-file {}", path.display()))?;
             let t = text.trim();
             anyhow::ensure!(!t.is_empty(), "--token-file {} is empty", path.display());
@@ -166,6 +171,32 @@ pub fn token(token_file: Option<&Path>) -> anyhow::Result<Option<String>> {
         }
         (None, None) => Ok(None),
     }
+}
+
+/// True if a file with this mode and owner can be read by users other than its owner. The rule
+/// the node applies to TLS keys: no access for other users, and none for the group unless the
+/// file is owned by root (Kubernetes mounts Secret files as root with the pod's group).
+pub fn readable_by_others(mode: u32, owner_uid: u32) -> bool {
+    let group_read_allowed = if owner_uid == 0 { 0o040 } else { 0 };
+    mode & 0o077 & !group_read_allowed != 0
+}
+
+/// Reads the token file, warning on stderr (and continuing) when other users can read it.
+fn read_token_file(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    let mut file = std::fs::File::open(path)?;
+    let meta = file.metadata()?;
+    if readable_by_others(meta.mode(), meta.uid()) {
+        eprintln!(
+            "warning: --token-file {} can be read by other users (mode {:04o}); restrict it with chmod 600",
+            path.display(),
+            meta.mode() & 0o7777
+        );
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(text)
 }
 
 /// An HTTP client builder for the given base URLs. A client that only talks plain HTTP gets a
@@ -543,5 +574,26 @@ mod tests {
             "http://h/v1/kv/a%2Fb%20c?consistency=all"
         );
         assert_eq!(kv_url("http://h", "user:1", None), "http://h/v1/kv/user:1");
+    }
+
+    #[test]
+    fn token_file_permission_rule() {
+        for (mode, uid, open) in [
+            (0o600, 1000, false),
+            (0o400, 1000, false),
+            (0o644, 1000, true),
+            (0o640, 1000, true),
+            (0o604, 1000, true),
+            (0o440, 0, false),
+            (0o640, 0, false),
+            (0o660, 0, true),
+            (0o644, 0, true),
+        ] {
+            assert_eq!(
+                readable_by_others(mode, uid),
+                open,
+                "mode {mode:o} uid {uid}"
+            );
+        }
     }
 }

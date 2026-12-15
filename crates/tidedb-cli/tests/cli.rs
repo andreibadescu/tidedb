@@ -578,6 +578,60 @@ async fn cli_with_a_token() {
 }
 
 #[tokio::test]
+async fn token_file_other_users_can_read_warns() {
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = token_file(dir.path(), &["read"]);
+    let c = Cluster::start_with(1, |_, cfg| cfg.auth_tokens = Some(tokens.clone())).await;
+    let node = c.addr(0);
+    let file = dir.path().join("shared.token");
+    std::fs::write(&file, "t-read\n").unwrap();
+    let f = file.to_str().unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let out = tidedb(&node, &["--token-file", f, "get", "nothing"], None).await;
+    // 2: the key does not exist, so the token was accepted.
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("warning: --token-file")
+            && out.stderr.contains("shared.token")
+            && out.stderr.contains("mode 0644")
+            && out.stderr.contains("chmod 600"),
+        "{}",
+        out.stderr
+    );
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let out = tidedb(&node, &["--token-file", f, "get", "nothing"], None).await;
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert!(!out.stderr.contains("warning"), "{}", out.stderr);
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn empty_tidedb_token_counts_as_unset() {
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = token_file(dir.path(), &["write"]);
+    let c = Cluster::start_with(1, |_, cfg| cfg.auth_tokens = Some(tokens.clone())).await;
+    let node = c.addr(0);
+    let file = dir.path().join("my.token");
+    std::fs::write(&file, "t-write\n").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let f = file.to_str().unwrap();
+    for empty in ["", "   "] {
+        let env = [("TIDEDB_TOKEN", empty)];
+        let out = tidedb_env(&node, &["--token-file", f, "put", "k", "v"], None, &env).await;
+        assert_eq!(out.code, 0, "TIDEDB_TOKEN={empty:?}: {}", out.stderr);
+        assert!(!out.stderr.contains("not both"), "{}", out.stderr);
+        let out = tidedb_env(&node, &["get", "k"], None, &env).await;
+        assert_eq!(out.code, 1, "TIDEDB_TOKEN={empty:?}");
+        assert!(
+            out.stderr.contains("unauthorized (401)") && out.stderr.contains("set TIDEDB_TOKEN"),
+            "{}",
+            out.stderr
+        );
+    }
+    c.shutdown().await;
+}
+
+#[tokio::test]
 async fn token_for_a_node() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("app.token");
