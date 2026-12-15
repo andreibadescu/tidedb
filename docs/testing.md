@@ -1,6 +1,6 @@
 # Testing
 
-TideDB is tested at four levels. Every requirement scenario in the specification
+TideDB is tested at five levels. Every requirement scenario in the specification
 (`openspec/specs/`; change history in `openspec/changes/archive/`) has at least one automated test, mapped
 below.
 
@@ -12,6 +12,7 @@ below.
 | Model-based property test | `crates/tidedb-storage/tests/model.rs` | 256 random sequences of puts, deletes, flushes, compactions, restarts and crashes; the engine must agree with a plain in-memory map after every step |
 | Cluster tests | `crates/tidedb-node/tests/*.rs` | several real nodes in one test process (`tests/common/cluster.rs`), with their own data directories and ports; nodes can be crashed (every task and connection dropped, nothing flushed), stopped, restarted, moved to new ports and cut off by a simulated network partition |
 | Process tests | `crates/tidedb-node/tests/process.rs`, `crates/tidedb-cli/tests/cli.rs` | the real `tidedb-server` and `tidedb` binaries: flags and env vars, exit codes, JSON logs, SIGTERM |
+| Operator tests | `crates/tidedb-operator/src/plan.rs` (decision rules), `crates/tidedb-operator/tests/operator.rs` | the operator's real reconcile loop and HTTP client against real in-process nodes, with an in-memory Kubernetes API: lowering the fake StatefulSet stops the highest nodes, raising it starts new ones, and each pod keeps its data directory until the operator deletes its volume claim |
 | Chaos test | `crates/tidedb-node/tests/chaos.rs` (ignored by default) | 6 writers at `quorum` against 5 nodes while nodes are crashed and restarted at random for 20 s; afterwards every acknowledged write must read back with its value or a newer one |
 
 Cluster tests wait for conditions with deadlines ("eventually within 10 s"), never with fixed
@@ -47,6 +48,11 @@ temporarily broken on purpose (a "mutation") to confirm the test fails, then res
 | A token can only do what its role allows | the role check never refuses a known token | `roles_limit_what_a_token_can_do` fails ("monitor get should be refused") |
 | A TLS key readable by the group is refused | the permission check looks only at other users' bits | `key_permission_rule`, `a_key_other_users_can_read_is_refused` and the process test fail (the node starts with a `0640` key) |
 | `tidedb certs --days` stays between 1 and 36500 | the bounds widened to 0 to 36501 | `certificate_validity_must_be_between_1_and_36500_days` fails at `--days 0` |
+| A token file its group may change is refused | the mode check looks only at other users' write bit | `a_token_file_others_may_change_is_refused` and `reload_uses_valid_changes_and_ignores_broken_ones` fail at mode `0664`; the process test fails ("the node kept running instead of refusing to start") |
+| Only `GET` and `HEAD` reach the health probes without a token | the probe paths are open for every method | `other_methods_on_the_health_paths_need_a_token` fails (`405` instead of `401`) |
+| A decommission finishes when its client disconnects | the request handler runs the decommission itself | `a_decommission_finishes_when_its_client_disconnects` fails (the node never becomes `left`) and `a_repeated_decommission_request_waits_for_the_running_one` fails ("node is leaving") |
+| The operator decommissions a node before removing its pod | scale-in lowers the StatefulSet straight to `spec.replicas` | `scale_in_by_one` fails (the removed node is not `left` on node 0) and 6 more operator tests fail |
+| The operator's pods are never selected by the nodes' Services | the operator gets the nodes' name label | `scripts/check-chart.sh` fails |
 
 Two of these checks found real problems in the tests themselves (the first property test
 version could not reach the purge path, and the clock-skew harness was not passing the
@@ -302,8 +308,10 @@ known test tokens (`tidedb_node::auth::hash_field`); the CLI tests also use `tid
 |---|---|
 | Open without a token file | `tidedb-node/tests/auth.rs::open_without_a_token_file` |
 | Invalid token file rejected | `tidedb-node/tests/process.rs::invalid_token_file_stops_the_node_before_it_listens`, `src/auth.rs::bad_lines_are_named_by_number`, `src/auth.rs::load_errors_name_the_file` |
-| Token file anyone may change rejected | `tidedb-node/tests/process.rs::token_file_anyone_may_change_stops_the_node_before_it_listens`, `src/auth.rs::a_token_file_anyone_may_change_is_refused` |
+| Token file anyone may change rejected | `tidedb-node/tests/process.rs::token_file_others_may_change_stops_the_node_before_it_listens` (`0666`), `src/auth.rs::a_token_file_others_may_change_is_refused` |
+| Token file the group may change rejected | `tidedb-node/tests/process.rs::token_file_others_may_change_stops_the_node_before_it_listens` (`0664`), `src/auth.rs::a_token_file_others_may_change_is_refused` |
 | Health stays open | `tidedb-node/tests/auth.rs::health_stays_open` |
+| Other methods on the health paths need a token | `tidedb-node/tests/auth.rs::other_methods_on_the_health_paths_need_a_token`, `src/auth.rs::each_route_needs_its_role` |
 | Request without a token refused | `tidedb-node/tests/auth.rs::request_without_a_token_is_refused_and_not_written` |
 | Unknown token refused | `tidedb-node/tests/auth.rs::unknown_token_is_refused` |
 | Authenticated cluster replicates | `tidedb-node/tests/auth.rs::authenticated_cluster_replicates` |
@@ -318,6 +326,8 @@ known test tokens (`tidedb_node::auth::hash_field`); the CLI tests also use `tid
 |---|---|
 | Authentication metrics exported | `tidedb-node/tests/auth.rs::authentication_metrics_are_exported` |
 | CLI with a token | `tidedb-cli/tests/cli.rs::cli_with_a_token` |
+| Token file other users can read | `tidedb-cli/tests/cli.rs::token_file_other_users_can_read_warns`, `src/main.rs::token_file_permission_rule` |
+| Empty TIDEDB_TOKEN counts as unset | `tidedb-cli/tests/cli.rs::empty_tidedb_token_counts_as_unset` |
 | Token for a node | `tidedb-cli/tests/cli.rs::token_for_a_node`, `src/token.rs::tokens_are_random_and_hashed_like_sha256sum` |
 | CLI prints metrics | `tidedb-cli/tests/cli.rs::metrics_command_prints_the_exposition` |
 | Validity out of range refused | `tidedb-cli/tests/cli.rs::certificate_validity_must_be_between_1_and_36500_days` |
@@ -327,7 +337,7 @@ known test tokens (`tidedb_node::auth::hash_field`); the CLI tests also use `tid
 | Existing token Secret used | `scripts/check-chart.sh` |
 | Secure cluster on kind | `scripts/k8s-e2e.sh --tls --auth` (`scripts/vm-check k8s-secure`, CI `e2e` job with TLS and authentication) |
 
-### test-vm (changed: `k8s-secure` replaces `k8s-tls`)
+### test-vm (changed: `k8s-secure` replaces `k8s-tls`, then adds the operator; the lock is taken before the build)
 
 | Scenario | Verification |
 |---|---|
@@ -335,3 +345,36 @@ known test tokens (`tidedb_node::auth::hash_field`); the CLI tests also use `tid
 | Kind end-to-end in the VM | `scripts/vm-check all` (its `k8s` part) |
 | VM deleted after a failure | `scripts/vm-check k8s-secure` in a throw-away copy with recording `scripts/vm` and `docker` stubs whose `vm ssh` fails |
 | Held lock costs no build | `scripts/vm-check k8s` with `TIDEDB_TEST_VM_LOCK` pointing at a lock owned by another project |
+| Lock held during the build | `scripts/vm-check k8s` in a throw-away copy with the real `scripts/vm`, a temporary lock and a `docker` stub that tries to take the lock during the build |
+| Failed build releases the lock | the same copy, with a build that fails |
+
+## Operator scenarios
+
+These come from the `add-scale-in-operator` change.
+
+### kubernetes-operator
+
+| Scenario | Test |
+|---|---|
+| Replicas below one refused | `tidedb-operator/src/crd.rs::the_crd_has_subresources_and_validation` (`minimum: 1`); on kind `scripts/k8s-e2e.sh --operator` (`kubectl patch --dry-run=server` with `replicas: 0`) |
+| CRD in the chart matches the code | `tidedb-operator/src/crd.rs::crd_in_the_chart_matches_the_code`; `scripts/check-image.sh` (the image's `tidedb-operator crd`) |
+| Scale in by one | `tidedb-operator/tests/operator.rs::scale_in_by_one` |
+| Scale in by two | `tidedb-operator/tests/operator.rs::scale_in_by_two` |
+| Scale out through the resource | `tidedb-operator/tests/operator.rs::scale_out` |
+| Down node blocks scale-in | `tidedb-operator/tests/operator.rs::a_down_node_blocks_scale_in`, `src/plan.rs::scale_in_gates` |
+| Scale-in cancelled | `tidedb-operator/tests/operator.rs::raising_replicas_cancels_a_scale_in`, `src/plan.rs::raising_replicas_cancels_a_scale_in_that_has_not_started` |
+| Failed decommission retried | `tidedb-operator/tests/operator.rs::a_failed_decommission_is_reported_and_retried`, `src/plan.rs::failed_decommission_waits_then_retries` |
+| Operator restarted during a decommission | `tidedb-operator/tests/operator.rs::an_operator_restarted_during_a_decommission_finishes_it` |
+| Operator with TLS and a rotated token | `tidedb-operator/tests/operator.rs::operator_with_tls_and_a_rotated_token`; on kind `scripts/k8s-e2e.sh --tls --auth --operator` |
+
+### kubernetes-deployment, cluster-membership, container-image (operator additions)
+
+| Scenario | Verification |
+|---|---|
+| Scale out and back in | `scripts/k8s-e2e.sh` (`scripts/vm-check k8s`) |
+| Scale out and back in with the operator | `scripts/k8s-e2e.sh --tls --auth --operator` (`scripts/vm-check k8s-secure`, CI `e2e` job with TLS, authentication and the operator) |
+| Chart renders the operator | `scripts/check-chart.sh` |
+| Helm upgrade keeps the live replica count | `scripts/k8s-e2e.sh --operator` (`helm get manifest` after the scale-in upgrade) |
+| Client disconnects during a decommission | `tidedb-node/tests/topology.rs::a_decommission_finishes_when_its_client_disconnects` |
+| Repeated decommission request | `tidedb-node/tests/topology.rs::a_repeated_decommission_request_waits_for_the_running_one` |
+| Build from a clean checkout | `scripts/check-image.sh` (step 6: the three binaries, no toolchain) |

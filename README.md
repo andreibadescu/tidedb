@@ -45,7 +45,7 @@ accepting reads and writes. When the node returns, the others catch it up automa
 | Topology | New nodes **stream their data before serving reads**; **decommission** hands data over; dead nodes can be removed | [topology](docs/architecture.md#topology-changes) |
 | Operations | Config by flags or `TIDEDB_*` env vars, **JSON logs**, liveness/readiness probes, graceful drain on SIGTERM, **Prometheus metrics** | [operations](docs/operations.md) |
 | Security | **TLS** for clients and **mutual TLS** between nodes; **token authentication** with roles (monitor, read, write, admin), stored as hashes and revocable without a restart | [TLS](docs/operations.md#tls), [authentication](docs/operations.md#authentication) |
-| Deployment | **Docker image** (non-root, read-only, scanned), **docker compose** stack with **Prometheus alerts and a Grafana dashboard**, **Helm chart** (StatefulSet, PDB, NetworkPolicy, probes) tested end-to-end on **kind**, safe scale-in | [deployment](docs/deployment.md) |
+| Deployment | **Docker image** (non-root, read-only, scanned), **docker compose** stack with **Prometheus alerts and a Grafana dashboard**, **Helm chart** (StatefulSet, PDB, NetworkPolicy, probes) tested end-to-end on **kind**, and a **Kubernetes operator** that decommissions nodes before scale-in removes their pods | [deployment](docs/deployment.md) |
 | CI/CD | **GitHub Actions**: gates, Trivy scan, kind e2e, GHCR publishing with SBOM/provenance, nightly chaos; SHA-pinned actions | [CI/CD](docs/deployment.md#cicd) |
 | Testing | Unit tests, a **model-based property test** of the storage engine, multi-node cluster tests that crash, partition and restart nodes, a **chaos test** | [testing](docs/testing.md) |
 
@@ -92,6 +92,16 @@ On Kubernetes:
 helm install tidedb deploy/helm/tidedb      # pulls ghcr.io/andreibadescu/tidedb
 helm test tidedb
 scripts/vm-check k8s                  # full end-to-end test on kind, in a disposable test VM
+```
+
+With `--set operator.enabled=true`, lowering `replicaCount` later is safe: the operator
+decommissions nodes before their pods are removed. It needs an image that contains
+`tidedb-operator` (built from this repository; the published 0.1.1 image predates it).
+
+```bash
+helm upgrade tidedb deploy/helm/tidedb --reuse-values --set replicaCount=4   # with the operator: out
+helm upgrade tidedb deploy/helm/tidedb --reuse-values --set replicaCount=3   # and safely back in
+kubectl get tidedbcluster tidedb
 ```
 
 See [docs/deployment.md](docs/deployment.md) for the image, the chart, scaling, metrics, alert
@@ -212,6 +222,7 @@ crates/
   tidedb-storage/   LSM storage engine (WAL, memtable, SSTables, bloom filters, compaction)
   tidedb-node/      membership, ring, coordinator, hints, repair, topology, HTTP APIs, tidedb-server
   tidedb-cli/       the tidedb CLI and load benchmark
+  tidedb-operator/  the Kubernetes operator: scales a TideDBCluster, decommissioning before scale-in
 deploy/             docker compose, Helm chart, Prometheus alert rules, Grafana dashboard
 scripts/            development container, local cluster, image/compose/monitoring checks, kind e2e, scale-down
 tools/dev/          the development container image (Dockerfile, pinned tool downloads)
@@ -250,13 +261,9 @@ holds the machine-wide test-VM lock (`~/p/stack/.locks/test-vm`) while it exists
 ```bash
 scripts/vm-check compose                        # build the image, create the VM, run the compose check, delete the VM
 scripts/vm-check k8s                            # the same with the kind end-to-end test
-scripts/vm-check k8s-secure                     # the kind end-to-end test with TLS and tokens (`all` runs all three)
+scripts/vm-check k8s-secure                     # the kind end-to-end test with TLS, tokens and the operator (`all` runs all three)
 scripts/vm delete                               # clean up after --keep or an interrupted run
 ```
-
-## Roadmap
-
-- A Kubernetes operator that automates decommissioning on scale-in
 
 ## License
 

@@ -580,13 +580,44 @@ leave:
 If any range cannot be handed over, the node returns to `up` and reports the error. It never
 leaves data behind.
 
+The hand-over can take minutes, and the client that asked may go away meanwhile (a timeout, a
+dropped `kubectl exec`, an operator that restarts). An HTTP server drops a request's handler
+when its client disconnects, so if the handler did the work, the decommission would stop
+halfway and leave the node `leaving` for good. The node therefore runs the decommission as one
+of its own background tasks and the request only waits for the result; a second request while
+it runs waits for the same result. A test cuts the client off halfway: with the work done in
+the handler, the node never becomes `left`.
+
+**Scaling in on Kubernetes: the operator.** Kubernetes removes the highest pods of a StatefulSet
+when its replica count goes down, without asking the database. The TideDB operator
+(`crates/tidedb-operator`) closes that gap. An *operator* is a program that runs in the cluster,
+watches a resource describing what the user wants (here a `TideDBCluster` with the number of
+nodes) and changes the cluster one step at a time until it matches. Each pass reads the current
+state again: the resource, the StatefulSet, its volume claims and the member list from
+`GET /v1/cluster`. Then a pure decision function picks one step: raise the replica count;
+choose the highest pod and record it with its node ID in the resource's status; send it the
+decommission request; once the node is `left`, lower the replica count by one; delete the
+pod's volume claim; or wait and say why. Because every pass starts from what it reads, and the
+one choice it cannot read back (which node it picked) is stored in the status first, the
+operator can be restarted at any point.
+
+Matching pods to nodes uses the advertised address (`tidedb-3.tidedb-peer...` belongs to pod
+`tidedb-3`). After a scale-in and a new scale-out the member list can hold the old `left` node
+and the new one under the same address, so the operator follows the recorded node ID and counts
+only members that have not left: a fresh pod that has not joined yet never looks like the old
+node that left. It starts a decommission only while every pod is ready and every other node is
+`up` with exactly one node per pod, so a member list from a node that has just restarted and
+does not know everyone yet cannot mislead it. See
+[deployment.md](deployment.md#scaling) for how to use it.
+
 **Removing a dead node.** If a machine is gone for good,
 `POST /v1/admin/remove/<node-id>` on any live node marks it `left` on its behalf. The nodes
 that take over its ranges pull them from the remaining replicas, which restores the
 replication factor. Removing a node that is still up is refused: decommission it instead, so
 its data is handed over properly.
 
-Code: `crates/tidedb-node/src/topology.rs`.
+Code: `crates/tidedb-node/src/topology.rs`; the operator in `crates/tidedb-operator`
+(`plan.rs` holds the decision rules).
 
 ## TLS: encryption and who may join
 

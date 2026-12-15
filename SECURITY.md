@@ -20,9 +20,20 @@ Authentication (`--auth-tokens`, see
 [docs/operations.md](docs/operations.md#authentication)): every client request except the
 health probes needs a bearer token whose role (`monitor`, `read`, `write`, `admin`) allows it.
 The node stores only SHA-256 hashes of the tokens and re-reads the token file when it changes, so
-a leaked token is revoked without a restart. The Helm chart's `auth.enabled` uses it. Tokens
-travel in request headers, so use authentication together with `--tls all`; a node warns at
-startup when it is not.
+a leaked token is revoked without a restart. It refuses a token file that its group or other
+users may change, since that would let them give themselves an admin token, and the CLI warns
+about a token file other users can read. The Helm chart's `auth.enabled` uses it. Tokens travel
+in request headers, so use authentication together with `--tls all`; a node warns at startup
+when it is not. Refused requests and admin operations are logged with the token's name (never
+the token) and the request path, which for key requests contains the key: keep secrets out of
+key names, or protect the logs like the data.
+
+The Kubernetes operator (`operator.enabled`) runs with a Role limited to its own release: it can
+read its TideDBCluster and StatefulSet, change the StatefulSet's replica count (not its pod
+template), list and delete volume claims, and record events. It cannot read Secrets; the chart
+mounts only the CA certificate and the admin token into its pod. Anyone who can change the
+TideDBCluster's `spec.replicas` can make it decommission nodes, as they could scale the
+StatefulSet.
 
 Known limits: no per-key permissions, tokens do not expire on their own, failed attempts are
 counted and logged but not rate-limited, there are no certificate revocation lists

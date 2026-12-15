@@ -9,7 +9,7 @@ How TideDB is packaged, deployed, monitored and shipped:
 | Grafana dashboard | `deploy/grafana/` | `scripts/check-monitoring.sh` |
 | Alert rules | `deploy/prometheus/alerts.yml` | `promtool check rules`, failure demo |
 | Helm chart | `deploy/helm/tidedb/` | `helm lint --strict`, `scripts/k8s-e2e.sh` on kind |
-| Safe scale-in | `scripts/k8s-scale-down.sh` | `scripts/k8s-e2e.sh` |
+| Safe scale-in | the operator (`crates/tidedb-operator`, `operator.enabled`), or `scripts/k8s-scale-down.sh` | `scripts/k8s-e2e.sh --operator`, `scripts/k8s-e2e.sh` |
 | CI/CD | `.github/workflows/ci.yml` | `actionlint`; every step runs a command verified locally |
 
 For node configuration, see [operations.md](operations.md). For how the database works, see
@@ -130,16 +130,17 @@ helm test tidedb                             # put/get/delete through the Servic
 | **Security** | Non-root UID 10001, `fsGroup`, read-only root filesystem, no privilege escalation, all capabilities dropped, `RuntimeDefault` seccomp. |
 | **NetworkPolicy** (optional) | The peer port only accepts TideDB pods of the same release. The client port is open to everyone, or to `networkPolicy.clientFrom`. |
 | **Monitoring** | `prometheus.io/*` pod annotations. Optional ServiceMonitor, PrometheusRule (the alert rules below) and Grafana dashboard ConfigMap (`grafana_dashboard: "1"`). |
-| **Volumes** | `persistentVolumeClaimRetentionPolicy: Retain`. Deleting the release or scaling with `kubectl` keeps the data; the scale-down script deletes volumes of decommissioned pods. |
+| **Volumes** | `persistentVolumeClaimRetentionPolicy: Retain`. Deleting the release or scaling with `kubectl` keeps the data; the operator and the scale-down script delete the volumes of decommissioned pods. |
+| **Operator** (optional) | `operator.enabled`: owns the replica count, so lowering `replicaCount` decommissions nodes before their pods are removed. See [Scaling](#scaling). |
 
 Main values (see `values.yaml` for all): `replicaCount`, `image.*`, `cluster.replicationFactor`,
 `cluster.vnodes`, `config.*` (WAL sync, timeouts, repair interval, grace period),
-`persistence.*`, `resources`, `antiAffinity` (`soft`, `hard` or `none`), `tls.*`,
-`networkPolicy.*`, `serviceMonitor.*`, `prometheusRule.*` and `grafanaDashboard.*`.
+`persistence.*`, `resources`, `antiAffinity` (`soft`, `hard` or `none`), `tls.*`, `auth.*`,
+`operator.*`, `networkPolicy.*`, `serviceMonitor.*`, `prometheusRule.*` and `grafanaDashboard.*`.
 
 `scripts/check-chart.sh` (part of `./check` and CI) renders the chart with every optional
 feature, with TLS and with authentication (each with a generated and with an existing Secret),
-and with both together, and checks that the settings reach the manifests.
+with both together, and with the operator, and checks that the settings reach the manifests.
 
 ### TLS
 
@@ -229,6 +230,92 @@ it up.
 
 ### Scaling
 
+Kubernetes scales a StatefulSet in by deleting its highest pods. TideDB would treat that as node
+failures: every key those nodes held would be one copy short until someone removed them, and
+removing two at once could take the last copies of some keys. A node must be **decommissioned**
+first: it hands its data to the nodes that take over its key ranges and leaves the cluster.
+With the operator this happens on its own; without it, use the script.
+
+#### With the operator (`operator.enabled=true`)
+
+```bash
+helm install tidedb deploy/helm/tidedb --set operator.enabled=true
+helm upgrade tidedb deploy/helm/tidedb --reuse-values --set replicaCount=4   # out
+helm upgrade tidedb deploy/helm/tidedb --reuse-values --set replicaCount=3   # in, safely
+kubectl get tidedbcluster tidedb       # DESIRED, REPLICAS, READY, PHASE
+kubectl describe tidedbcluster tidedb  # status message and events
+```
+
+The chart deploys a small operator (`tidedb-operator`, from the same image; images built from
+this repository contain it, the published 0.1.1 image predates it) and a
+`TideDBCluster` resource whose `spec.replicas` is `replicaCount`. The operator owns the
+StatefulSet's replica count:
+
+- **Out:** it raises the replica count; each new pod streams its share of the data before it
+  reports ready. The phase is `ScalingOut` until every pod is ready.
+- **In:** it removes one pod at a time, the highest first. It records the pod and its node in
+  the resource's status, sends `POST /v1/admin/decommission` to that node, waits until the
+  cluster lists it as `left`, lowers the replica count by one and deletes the pod's volume claim,
+  so a later scale-out starts a fresh node. The phase is `ScalingIn`, and events
+  (`Decommissioning`, `PodRemoved`, `VolumeClaimDeleted`, `Decommissioned`) record each step.
+- **Waiting:** it starts a decommission only while every pod is ready, every other node is `up`,
+  no node is joining or leaving and no rollout is running. Otherwise the phase is `Waiting` and
+  the message says why, for example `waiting until node 4f2a9c1e (tidedb-1...) is up; it is
+  down`. Whether a down node comes back or is removed for good (`tidedb cluster remove`) is a
+  person's decision.
+- **Failures:** a decommission that fails (the node stays `up` and keeps its data) is reported
+  as a `DecommissionFailed` Warning event and in the message, and retried every 30 seconds.
+  Setting `replicaCount` back cancels a scale-in whose node has not started leaving; a node that
+  has started leaving is removed anyway, and a scale-out then adds a fresh pod.
+- **Restarts:** the operator reads everything again on each pass (every 2 seconds while busy,
+  30 when stable), and the node finishes a decommission even if the operator that asked goes
+  away, so restarting the operator at any point is safe.
+
+On upgrade the chart renders the StatefulSet's live replica count (Helm's `lookup`), so Helm
+itself never removes a pod; it only changes the `TideDBCluster`. `kubectl scale tidedbcluster
+tidedb --replicas=N` and autoscalers work too (the resource has a scale subresource), but the
+next `helm upgrade` sets `replicaCount` again. Scaling the StatefulSet directly is undone: the
+operator scales it back to `spec.replicas`.
+
+What the operator may do (a Role in the release's namespace):
+
+| Resource | Verbs | Why |
+|---|---|---|
+| `tidedbclusters` (only the release's) | get, list, watch | read the wanted state |
+| `tidedbclusters/status` (only the release's) | get, patch | report |
+| `statefulsets` (only the release's) | get, list, watch | read replicas, readiness and selector |
+| `statefulsets/scale` (only the release's) | get, patch | change only the replica count, never the pod template |
+| `persistentvolumeclaims` | list, delete | delete the volume claim of a pod it removed (and no other) |
+| `events` (`events.k8s.io`) | create, patch | report steps on the resource |
+
+It reads no Secrets: the chart mounts only `ca.crt` (with `tls.enabled`) and only `admin-token`
+(with `auth.enabled`) into its pod, and it reads the token again for every request, so a rotated
+admin token works without a restart. It runs as one replica with the `Recreate` strategy (never
+two at once), with the nodes' security settings, and the NetworkPolicy lets it reach the client
+port. Its flags and environment variables (`tidedb-operator run --help`):
+
+| Flag | Environment variable | Meaning |
+|---|---|---|
+| `--cluster` | `TIDEDB_OPERATOR_CLUSTER` | the TideDBCluster to manage |
+| `--namespace` | `POD_NAMESPACE` | its namespace (default: the service account's) |
+| `--node` | `TIDEDB_NODE` | the client Service, such as `https://tidedb.db.svc:7070` |
+| `--ca-cert` | `TIDEDB_CA_CERT` | CA certificate for HTTPS |
+| `--token-file` | `TIDEDB_TOKEN_FILE` | file with an admin token |
+| `--pod-name` | `POD_NAME` | shown in events |
+| `--log-format`, `--log-level` | `TIDEDB_LOG_FORMAT`, `TIDEDB_LOG_LEVEL` | as for the nodes |
+
+**The CRD.** The `TideDBCluster` definition is in the chart's `crds/` directory (generated by
+`tidedb-operator crd`; a test keeps the copy identical). Helm installs it with the first release
+that needs it and never upgrades or deletes it, so uninstalling one release cannot delete other
+releases' resources. Installing it needs the right to create CRDs (cluster-wide); without the
+operator, `helm install --skip-crds` needs only namespace rights. After a TideDB upgrade that
+changes the CRD, apply it yourself: `kubectl apply -f deploy/helm/tidedb/crds/`.
+
+**Switching an existing release to the operator** with `helm upgrade --set operator.enabled=true`
+keeps the current replica count and starts the operator; nothing restarts.
+
+#### Without the operator
+
 - **Out:**
 
   ```bash
@@ -243,9 +330,7 @@ it up.
   helm upgrade tidedb deploy/helm/tidedb --reuse-values --set replicaCount=3
   ```
 
-  Never just lower the replica count. Kubernetes would delete the highest pods, which TideDB
-  treats as node failures: their data would be one copy short until someone removed them. The
-  script does it properly:
+  Never just lower the replica count. The script does it properly:
   1. For each pod above the target, it runs `tidedb cluster decommission` in that pod, which
      hands its data to the new owners.
   2. It waits until pod 0 sees the node as `left`.
@@ -253,7 +338,10 @@ it up.
      starts them as fresh nodes.
 
   A decommissioned pod that Kubernetes restarts before it is removed stays alive but not ready,
-  instead of crash-looping.
+  instead of crash-looping. A pod removed outside the operator and the script (`kubectl scale`)
+  keeps its volume claim; delete `data-<statefulset>-<n>` only once its node is `left`, or a
+  later scale-out brings the old node back with its data, which is what you want if it was not
+  decommissioned.
 
 ### Uninstall
 
@@ -274,9 +362,12 @@ generated Secret was not changed by the upgrades. With `--auth` it installs with
 request without a token gets `401` and that the monitor token can read metrics but not write
 (`403`), adds a new token to the Secret's token file and waits until every pod accepts it
 without a restart, checks that the refusals were counted, and at the end that the token Secret (with
-the added token) was not changed by the upgrades. `scripts/vm-check k8s-secure` and the second
-CI job run `--tls --auth`. Metrics are read with `tidedb metrics` inside each pod, which works
-in every mode (the API server's pod proxy would drop the token):
+the added token) was not changed by the upgrades. With `--operator` it installs with
+`operator.enabled=true`, checks that the API server refuses `replicas: 0`, and scales with
+`helm upgrade` alone (see step 7). `scripts/vm-check k8s-secure` and the second CI job run
+`--tls --auth --operator`; the plain run keeps testing the scale-down script. Metrics are read
+with `tidedb metrics` inside each pod, which works in every mode (the API server's pod proxy
+would drop the token):
 
 1. Create a kind cluster, then build the image and load it.
 2. Install the chart with the NetworkPolicy on, then run `helm test`.
@@ -288,7 +379,11 @@ in every mode (the API server's pod proxy would drop the token):
 6. Run a `kubectl rollout restart` while a writer and a benchmark run. Nothing acknowledged may
    be lost.
 7. Scale out to 4, then in to 3 with the script. Expect 3 `up` and 1 `left`, with the data
-   still readable.
+   still readable. With `--operator`: `helm upgrade --set replicaCount=4`, then
+   `replicaCount=3` while a client writes at quorum. The manifest Helm applied must keep the
+   StatefulSet at 4 (the live count) and set the TideDBCluster to 3; the operator must reach
+   `Stable` with 3 replicas, delete the volume claim of `tidedb-3` and record its events; no
+   write may fail and every acknowledged write must be readable.
 8. Check the metrics of every pod.
 
 Run on 2026-12-14 (kind v0.33.0, Kubernetes v1.37.0, one node, Docker VM with 2 CPUs and
@@ -329,6 +424,18 @@ k8s-secure` after a fix to the test itself; same versions and test VM):
 | Rolling restart under load | 10,879 writes, **0 failed, 0 lost** | 6,043 writes, **0 failed, 0 lost** |
 | Scale out to 4, in to 3 | 177 records handed over; 3 `up`, 1 `left` | 736 records handed over; 3 `up`, 1 `left` |
 | Metrics (`tidedb metrics` in the pods) | 9 `up` members summed over pods | 9 `up` members; 0 failed peer handshakes; token file valid on 3 pods; both generated Secrets (the token Secret with the added token) unchanged by the upgrades |
+
+Run on 2026-12-15 with the operator (`scripts/vm-check all`; same versions and test VM):
+
+| Step | Plain (151 s) | TLS, authentication and the operator (217 s) |
+|---|---|---|
+| Install + `helm test` | round trip at `all` ok | round trip over HTTPS with the admin token ok; the operator ready and the TideDBCluster `Stable` with 3 replicas; `replicas: 0` refused by the API server |
+| Authentication | | no token `401`, monitor token cannot write (`403`), both counted; a token added to the Secret accepted by all 3 pods after 80 s without restarts |
+| Delete a pod while writing | 300 writes, **0 failed**; 24 hints delivered; all readable | 300 writes, **0 failed**; 63 hints delivered; all readable |
+| Rolling restart under load | 11,142 writes, **0 failed, 0 lost** | 4,327 writes, **0 failed, 0 lost** |
+| Scale out to 4 | `helm upgrade --set replicaCount=4`: 4 `up` | `helm upgrade --set replicaCount=4`: the operator raised the StatefulSet (`ScalingOut` event), 4 `up` |
+| Scale in to 3 | the script: 729 records handed over; 3 `up`, 1 `left` | `helm upgrade --set replicaCount=3` alone, while writing: Helm applied the StatefulSet at 4 and the TideDBCluster at 3; the operator decommissioned `tidedb-3` (1,170 records handed over), removed it and deleted `data-tidedb-3` in 10 s; 446 writes, **0 failed, 0 lost**; events `Decommissioning`, `PodRemoved`, `VolumeClaimDeleted`, `Decommissioned`; 3 `up`, 1 `left` |
+| Metrics | 9 `up` members summed over pods | 9 `up` members; 0 failed peer handshakes; token file valid on 3 pods; generated Secrets unchanged |
 
 ## Metrics reference
 
@@ -411,7 +518,8 @@ A node has been running but not ready for 5 minutes (warning).
     (`TIDEDB_SEEDS`, DNS).
   - `refused this node`: a cluster name, replication factor or vnodes mismatch, or the node was
     removed.
-  - `was decommissioned`: expected until its pod is removed. Finish the scale-down.
+  - `was decommissioned`: expected until its pod is removed. The operator removes it within
+    seconds; without the operator, finish the scale-down.
 - **Fix:** correct the configuration, or wipe and rejoin a removed node.
 
 ### Runbook: TideDBHighErrorRate

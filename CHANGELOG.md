@@ -23,6 +23,13 @@ and the project uses [semantic versioning](https://semver.org/).
   `tidedb metrics`.
 - **Helm chart:** `auth.enabled`, with a generated (kept across upgrades) or existing token
   Secret; the CLI in the pods, `helm test` and the ServiceMonitor use its tokens.
+- **Kubernetes operator:** `tidedb-operator` (in the image) manages a `TideDBCluster` resource
+  (CRD `tidedbclusters.tidedb.andreibadescu.com/v1alpha1`, with a scale subresource) and owns
+  its StatefulSet's replica count: scaling in decommissions one node at a time, waits until it
+  has left, removes its pod and deletes its volume claim; it waits while a node is down or a
+  rollout runs, retries failed decommissions and reports its phase and events. The Helm chart's
+  `operator.enabled` deploys it with a namespaced Role, so `helm upgrade --set replicaCount=N`
+  scales safely in both directions.
 
 ### Changed
 
@@ -30,8 +37,15 @@ and the project uses [semantic versioning](https://semver.org/).
   TLS. The image build compiles the C parts of the ring cryptography library for the target.
 - The node refuses a `--tls-key` file that other users can read (a key owned by root may be
   readable by its group, as in a Kubernetes Secret volume).
-- `scripts/vm-check k8s-secure` (TLS and authentication) replaces `k8s-tls`, and the second CI
-  kind job runs with TLS and authentication.
+- `scripts/vm-check k8s-secure` (TLS, authentication and the operator) replaces `k8s-tls`, and
+  the second CI kind job runs with TLS, authentication and the operator.
+- A decommission runs to the end even if the client that requested it disconnects, and a second
+  request while it runs waits for its result instead of failing.
+- The node also refuses a token file that its group may change, and only `GET` and `HEAD` reach
+  the health probes without a token.
+- The CLI warns when its token file can be read by other users; an empty `TIDEDB_TOKEN` counts
+  as unset.
+- `scripts/vm-check` takes the test-VM lock before it builds the image.
 
 ## [0.1.1] - 2026-12-14
 

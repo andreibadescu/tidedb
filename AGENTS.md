@@ -9,6 +9,7 @@ key-value database in Rust (consistent hashing, replication with quorum reads an
 - `crates/tidedb-storage`: single-node LSM storage engine (WAL, memtable, SSTables, bloom filters, compaction)
 - `crates/tidedb-node`: cluster node library and the `tidedb-server` binary
 - `crates/tidedb-cli`: the `tidedb` CLI and benchmark
+- `crates/tidedb-operator`: the Kubernetes operator (`tidedb-operator`) that decommissions nodes on scale-in
 - `deploy/`: docker compose, Helm chart, Prometheus alert rules, Grafana dashboard
 - `openspec/`: specs (`openspec/specs/`) and change history (spec-driven workflow)
 - `docs/`: architecture, operations, deployment, testing and benchmark docs

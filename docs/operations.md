@@ -174,8 +174,9 @@ may do. The peer API is not affected; mutual TLS (`--tls peer`) decides who may 
 | `write` | the above, plus writing and deleting keys (applications) |
 | `admin` | everything, including repair, cleanup, decommission and remove (operators) |
 
-`/health/live` and `/health/ready` stay open, so probes and the container health check need no
-token; they only say "live" or "ready".
+`GET` (and `HEAD`) `/health/live` and `/health/ready` stay open, so probes and the container
+health check need no token; they only say "live" or "ready". Other methods on those paths are
+treated like unknown endpoints: they need a token before they get their `405`.
 
 ### The token file
 
@@ -189,12 +190,14 @@ ops          admin    sha256:51d2e8...
 One token per line: a name (1 to 64 letters, digits, `.`, `_` or `-`, shown in logs), a role,
 and `sha256:` followed by the SHA-256 of the token. Blank lines and lines starting with `#` are
 ignored. The file holds only hashes, so a copy of it does not let anyone in, but it decides who
-may do what: keep it writable only by the operator. The node refuses a token file that any user
-may write (mode `666` and the like), since whoever can write it can give themselves an admin
-token.
+may do what: keep it writable only by its owner. The node refuses a token file that its group or
+other users may write (mode `664`, `666` and the like), since whoever can write it can give
+themselves an admin token; `644`, `640`, `600` and `440` are fine. Kubernetes mounts Secrets
+read-only (the chart uses `440`).
 
-A file that cannot be read, any user may write, has a bad line, repeats a name or a hash, or
-lists no tokens stops the node at startup, naming the file and the line (or its mode).
+A file that cannot be read, that its group or other users may write, has a bad line, repeats a
+name or a hash, or lists no tokens stops the node at startup, naming the file and the line (or
+its mode). On a reload the same problems are logged and the previous tokens stay in effect.
 
 **Changes take effect without a restart.** The node checks the file every 2 seconds. A changed,
 valid file replaces the tokens at once (logged as `token file reloaded`). A changed file that
@@ -220,8 +223,11 @@ Tokens made with other tools work too: the line is the name, the role and the to
 (`printf %s "$TOKEN" | sha256sum`). Use long random tokens; a short one can be guessed.
 
 The CLI sends the token from the file named by `--token-file` (`TIDEDB_TOKEN_FILE`) or from
-`TIDEDB_TOKEN`; giving both is an error. There is no `--token` flag, because command lines are
-visible to other users of the machine and end up in shell history.
+`TIDEDB_TOKEN`; giving both is an error. An empty (or whitespace-only) `TIDEDB_TOKEN` counts as
+unset, so `TIDEDB_TOKEN=` in an environment file means "no token". There is no `--token` flag,
+because command lines are visible to other users of the machine and end up in shell history.
+The CLI warns (and carries on) when the token file can be read by other users, or by its group
+unless the file is owned by root (as Kubernetes mounts Secrets): `chmod 600` it.
 
 ```bash
 export TIDEDB_TOKEN_FILE=ops.token
@@ -251,8 +257,10 @@ Unknown endpoints need a token too before they answer `404`. Refused requests ne
 data and are counted in `tidedb_auth_failures_total{reason="missing"|"invalid"|"forbidden"}`
 instead of `tidedb_requests_total`. `401`s are logged at debug level (noise on an exposed port);
 `403`s at info with the token's name, and every admin operation is logged at info with the name
-of the token that ran it. The CLI turns a `401` into a hint: "set TIDEDB_TOKEN or --token-file"
-without a token, "the node did not accept the token" with one.
+of the token that ran it. These log lines contain the request's method and path, and for key
+requests the path contains the key: keep secrets out of key names, or protect the logs like the
+data. Tokens themselves are never logged. The CLI turns a `401` into a hint: "set TIDEDB_TOKEN
+or --token-file" without a token, "the node did not accept the token" with one.
 
 ### Runbook: add, revoke or rotate tokens
 
@@ -397,7 +405,10 @@ Add nodes one at a time. Wait for each to become ready before starting the next.
    # {"operation":"decommission","status":"completed","detail":"1234 records handed over; ..."}
    ```
 
-3. The node hands its data over, marks itself `left` and exits with code 0.
+3. The node hands its data over, marks itself `left` and exits with code 0. The hand-over runs
+   in the node, not in the request: if the client disconnects (a timeout, a dropped `kubectl
+   exec`), the node still finishes, and sending the request again waits for the running
+   decommission and returns its result.
 4. Check `GET /v1/cluster` on another node: the member shows `left`.
 5. If the response is an error, nothing was lost. The node stays `up`. Fix the cause
    (usually a down peer) and try again.
