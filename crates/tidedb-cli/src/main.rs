@@ -128,6 +128,25 @@ pub fn base_url(node: &str) -> String {
     }
 }
 
+/// An HTTP client builder for the given base URLs. A client that only talks plain HTTP gets a
+/// TLS configuration that trusts nothing, so it never loads the system's certificates (the
+/// container image has none); HTTPS verifies servers against the system's certificates.
+pub fn http_builder(bases: &[String]) -> reqwest::ClientBuilder {
+    // reqwest is built without a default TLS provider; use ring, like the server. rustls marks
+    // ring deprecated for its lack of post-quantum key exchange (see the add-tls design).
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let builder = reqwest::Client::builder();
+    if bases.iter().any(|b| b.starts_with("https://")) {
+        builder
+    } else {
+        let plain = rustls::ClientConfig::builder()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+        builder.tls_backend_preconfigured(plain)
+    }
+}
+
 /// Percent-encodes a key for use as one URL path segment.
 pub fn encode_key(key: &str) -> String {
     key.bytes()
@@ -200,7 +219,7 @@ fn api_error(status: u16, body: &[u8]) -> anyhow::Error {
 async fn run(cli: Cli) -> anyhow::Result<Outcome> {
     let timeout = Duration::from_millis(cli.timeout_ms);
     let base = base_url(&cli.node);
-    let http = reqwest::Client::builder()
+    let http = http_builder(std::slice::from_ref(&base))
         .timeout(timeout)
         .connect_timeout(Duration::from_secs(3))
         .build()?;

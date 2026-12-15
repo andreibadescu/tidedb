@@ -87,6 +87,7 @@ pub fn encode(key: &str) -> String {
 impl Client {
     pub fn new(addr: impl std::fmt::Display) -> Self {
         let http = reqwest::Client::builder()
+            .tls_backend_preconfigured(tidedb_node::tls::plain_client_config())
             .timeout(Duration::from_secs(10))
             .build()
             .unwrap();

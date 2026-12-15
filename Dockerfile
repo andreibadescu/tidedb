@@ -22,9 +22,10 @@ ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS} \
     CARGO_PROFILE_RELEASE_DEBUG=0 \
     CARGO_PROFILE_RELEASE_STRIP=symbols \
     RUSTUP_TOOLCHAIN=1.100.0
-# Pick the Rust target; when it differs from the build machine, install a cross linker and the
-# target's standard library. TideDB has no C dependencies, so only linking needs the cross tools.
-# The cross linker is not version-pinned: it only links, and Debian drops superseded versions.
+# Pick the Rust target; when it differs from the build machine, install a cross compiler and the
+# target's standard library. The cross tools link the binaries and compile the C and assembly
+# parts of ring, the cryptography library behind TLS. They are not version-pinned: Debian drops
+# superseded versions.
 # hadolint ignore=DL3008
 RUN set -eux; \
     case "$TARGETARCH" in \
@@ -49,6 +50,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     target=$(cat /rust-target); \
     if [ "$(rustc -vV | sed -n 's/^host: //p')" != "$target" ]; then \
       export "CARGO_TARGET_$(echo "$target" | tr 'a-z-' 'A-Z_')_LINKER=${target%%-unknown-linux-gnu}-linux-gnu-gcc"; \
+      export "CC_$(echo "$target" | tr - _)=${target%%-unknown-linux-gnu}-linux-gnu-gcc"; \
     fi; \
     cargo build --release --locked --target "$target" -p tidedb-node -p tidedb-cli; \
     mkdir /out; \

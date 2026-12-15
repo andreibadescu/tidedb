@@ -32,6 +32,7 @@ impl Default for Transport {
 impl Transport {
     pub fn new() -> Self {
         let http = reqwest::Client::builder()
+            .tls_backend_preconfigured(crate::tls::plain_client_config())
             .pool_idle_timeout(Duration::from_secs(30))
             .tcp_nodelay(true)
             .connect_timeout(Duration::from_secs(1))

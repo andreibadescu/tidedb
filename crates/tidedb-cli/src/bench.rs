@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use clap::Args;
 use hdrhistogram::Histogram;
 
-use crate::{base_url, kv_url};
+use crate::{base_url, http_builder, kv_url};
 
 #[derive(Args, Debug, Clone)]
 pub struct BenchArgs {
@@ -60,7 +60,7 @@ pub async fn run(args: BenchArgs, default_node: &str, timeout: Duration) -> anyh
         args.nodes.iter().map(|n| base_url(n)).collect()
     };
     let keys = args.keys.unwrap_or(args.ops).max(1);
-    let http = reqwest::Client::builder()
+    let http = http_builder(&nodes)
         .timeout(timeout)
         .pool_max_idle_per_host(args.concurrency)
         .tcp_nodelay(true)
