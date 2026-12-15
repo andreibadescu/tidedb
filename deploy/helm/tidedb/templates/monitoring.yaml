@@ -16,6 +16,16 @@ spec:
     - port: http
       path: /metrics
       interval: {{ .Values.serviceMonitor.interval }}
+      {{- if .Values.tls.enabled }}
+      scheme: https
+      tlsConfig:
+        ca:
+          secret:
+            name: {{ include "tidedb.tlsSecret" . }}
+            key: ca.crt
+        # Pods are scraped by IP; check the certificate against the client Service name.
+        serverName: {{ include "tidedb.fullname" . }}.{{ .Release.Namespace }}.svc
+      {{- end }}
   targetLabels: []
 ---
 {{- end }}

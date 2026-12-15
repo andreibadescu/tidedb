@@ -98,6 +98,20 @@ networkPolicy:
   # Who may reach the client port (NetworkPolicyPeer list). Empty: everyone.
   clientFrom: []
 
+# TLS: HTTPS on the client API and mutual TLS between nodes (TIDEDB_TLS=all). Probes, the
+# helm test pod, the CLI inside the pods and the ServiceMonitor switch to HTTPS.
+tls:
+  enabled: false
+  # Name of a Secret with tls.crt, tls.key and ca.crt (for example from cert-manager). Its
+  # certificate must allow server and client authentication and name every pod
+  # (*.<release>-tidedb-peer.<namespace>.svc.<clusterDomain>), the client Service
+  # (<release>-tidedb, <release>-tidedb.<namespace>.svc) and localhost.
+  # Empty: the chart generates a CA and a certificate once and keeps them across upgrades
+  # (anyone who can read Secrets in the namespace can then read the CA key).
+  existingSecret: ""
+  # Validity of the generated CA and certificate.
+  generatedDays: 3650
+
 metrics:
   # prometheus.io/* annotations for annotation-based scraping.
   podAnnotations: true

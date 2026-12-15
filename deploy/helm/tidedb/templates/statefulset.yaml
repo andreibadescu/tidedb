@@ -1,5 +1,7 @@
 {{- $fullname := include "tidedb.fullname" . -}}
 {{- $peer := include "tidedb.peerService" . -}}
+{{- $tlsDir := include "tidedb.tlsDir" . -}}
+{{- $scheme := include "tidedb.scheme" . | upper -}}
 {{- $domain := printf "%s.$(POD_NAMESPACE).svc.%s" $peer .Values.clusterDomain -}}
 apiVersion: apps/v1
 kind: StatefulSet
@@ -28,6 +30,9 @@ spec:
         prometheus.io/scrape: "true"
         prometheus.io/port: {{ .Values.service.port | quote }}
         prometheus.io/path: /metrics
+        {{- if .Values.tls.enabled }}
+        prometheus.io/scheme: https
+        {{- end }}
         {{- end }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
@@ -100,20 +105,39 @@ spec:
               value: {{ .Values.config.gcGraceSecs | quote }}
             - name: TIDEDB_DRAIN_TIMEOUT_MS
               value: {{ .Values.config.drainTimeoutMs | quote }}
+            {{- if .Values.tls.enabled }}
+            # One certificate for both APIs and both directions (server and client).
+            - name: TIDEDB_TLS
+              value: all
+            - name: TIDEDB_TLS_CERT
+              value: {{ $tlsDir }}/tls.crt
+            - name: TIDEDB_TLS_KEY
+              value: {{ $tlsDir }}/tls.key
+            - name: TIDEDB_TLS_CA
+              value: {{ $tlsDir }}/ca.crt
+            # For the image health check and `kubectl exec ... tidedb ...`.
+            - name: TIDEDB_NODE
+              value: https://localhost:7070
+            - name: TIDEDB_CA_CERT
+              value: {{ $tlsDir }}/ca.crt
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
-          # Liveness passes while storage recovers, so a long WAL replay is not killed.
+          # Liveness passes while storage recovers, so a long WAL replay is not killed. With TLS
+          # the kubelet uses HTTPS without checking the certificate.
           startupProbe:
             httpGet:
               path: /health/live
               port: http
+              scheme: {{ $scheme }}
             periodSeconds: 2
             failureThreshold: 30
           livenessProbe:
             httpGet:
               path: /health/live
               port: http
+              scheme: {{ $scheme }}
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 3
@@ -121,6 +145,7 @@ spec:
             httpGet:
               path: /health/ready
               port: http
+              scheme: {{ $scheme }}
             periodSeconds: 2
             timeoutSeconds: 2
             failureThreshold: 2
@@ -133,6 +158,11 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/lib/tidedb
+            {{- if .Values.tls.enabled }}
+            - name: tls
+              mountPath: {{ $tlsDir }}
+              readOnly: true
+            {{- end }}
       {{- if eq .Values.antiAffinity "soft" }}
       affinity:
         podAntiAffinity:
@@ -163,10 +193,19 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- if not .Values.persistence.enabled }}
+      {{- if or (not .Values.persistence.enabled) .Values.tls.enabled }}
       volumes:
+        {{- if not .Values.persistence.enabled }}
         - name: data
           emptyDir: {}
+        {{- end }}
+        {{- if .Values.tls.enabled }}
+        # Readable by the TideDB group (fsGroup) only.
+        - name: tls
+          secret:
+            secretName: {{ include "tidedb.tlsSecret" . }}
+            defaultMode: 0440
+        {{- end }}
       {{- end }}
   {{- if .Values.persistence.enabled }}
   persistentVolumeClaimRetentionPolicy:

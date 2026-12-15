@@ -1,7 +1,7 @@
 # CI/CD for TideDB.
 #
 #   pull requests and pushes: quality gates, image build + vulnerability scan, Helm lint,
-#                             end-to-end test on kind
+#                             end-to-end test on kind (plain and with TLS)
 #   pushes to main and v* tags: also publish the image to GitHub Container Registry
 #   nightly (and on demand): chaos test
 #
@@ -77,16 +77,8 @@ jobs:
           docker run --rm -v "$PWD/deploy/prometheus:/rules:ro" --entrypoint promtool
           prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
           check rules /rules/alerts.yml
-      - name: Render with every optional feature
-        run: |
-          helm template tidedb deploy/helm/tidedb \
-            --set serviceMonitor.enabled=true --set prometheusRule.enabled=true \
-            --set networkPolicy.enabled=true --set grafanaDashboard.enabled=true > rendered.yaml
-          for setting in "runAsNonRoot: true" "readOnlyRootFilesystem: true" \
-                         "allowPrivilegeEscalation: false" "type: RuntimeDefault" \
-                         "kind: ServiceMonitor" "kind: PrometheusRule" "kind: NetworkPolicy" "kind: PodDisruptionBudget"; do
-            grep -q "$setting" rendered.yaml || { echo "missing: $setting"; exit 1; }
-          done
+      - name: Render with every optional feature, with and without TLS
+        run: scripts/check-chart.sh
 
   image:
     name: Image build, scan and publish
@@ -152,11 +144,15 @@ jobs:
           sbom: true
 
   e2e:
-    name: End-to-end on kind
+    name: End-to-end on kind${{ matrix.tls && ' with TLS' || '' }}
     if: github.event_name != 'schedule'
     needs: [check, helm]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        tls: [false, true]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -177,7 +173,7 @@ jobs:
           node_image: ${{ env.KIND_NODE_IMAGE }}
           cluster_name: tidedb-e2e
       - name: End-to-end test
-        run: KIND_CLUSTER=tidedb-e2e scripts/k8s-e2e.sh --reuse-cluster --skip-build
+        run: KIND_CLUSTER=tidedb-e2e scripts/k8s-e2e.sh --reuse-cluster --skip-build ${{ matrix.tls && '--tls' || '' }}
       - name: Diagnostics
         if: failure()
         run: |

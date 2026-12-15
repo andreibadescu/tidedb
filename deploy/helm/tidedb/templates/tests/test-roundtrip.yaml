@@ -17,12 +17,31 @@ spec:
       imagePullPolicy: {{ .Values.image.pullPolicy }}
       securityContext:
         {{- toYaml .Values.securityContext | nindent 8 }}
+      {{- if .Values.tls.enabled }}
+      env:
+        - name: TIDEDB_CA_CERT
+          value: {{ include "tidedb.tlsDir" . }}/ca.crt
+      volumeMounts:
+        - name: tls
+          mountPath: {{ include "tidedb.tlsDir" . }}
+          readOnly: true
+      {{- end }}
       command: ["/bin/sh", "-ec"]
       args:
         - |
-          export TIDEDB_NODE={{ include "tidedb.fullname" . }}:{{ .Values.service.port }}
+          export TIDEDB_NODE={{ include "tidedb.scheme" . }}://{{ include "tidedb.fullname" . }}:{{ .Values.service.port }}
           tidedb health
           tidedb put helm-test "written by helm test" --consistency all
           test "$(tidedb get helm-test --consistency all)" = "written by helm test"
           tidedb delete helm-test --consistency all
           tidedb cluster status
+  {{- if .Values.tls.enabled }}
+  volumes:
+    # Only the CA certificate: the test pod is a client, not a node.
+    - name: tls
+      secret:
+        secretName: {{ include "tidedb.tlsSecret" . }}
+        items:
+          - key: ca.crt
+            path: ca.crt
+  {{- end }}

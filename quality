@@ -12,6 +12,7 @@ strict_lint() {
     shellcheck quality scripts/*
     hadolint --failure-threshold style tools/dev/Dockerfile Dockerfile
     helm lint --strict --quiet deploy/helm/tidedb
+    scripts/check-chart.sh
     actionlint
 }
 strict_build() {

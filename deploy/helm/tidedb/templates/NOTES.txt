@@ -13,6 +13,10 @@ Check it from inside a pod:
 
 Use it from your machine:
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "tidedb.fullname" . }} 7070:{{ .Values.service.port }}
+{{- if .Values.tls.enabled }}
+  kubectl -n {{ .Release.Namespace }} get secret {{ include "tidedb.tlsSecret" . }} -o jsonpath='{.data.ca\.crt}' | base64 -d > tidedb-ca.crt
+  export TIDEDB_NODE=https://localhost:7070 TIDEDB_CA_CERT=tidedb-ca.crt
+{{- end }}
   tidedb put hello world && tidedb get hello
 
 Scale out:  helm upgrade {{ .Release.Name }} <chart> --reuse-values --set replicaCount=N

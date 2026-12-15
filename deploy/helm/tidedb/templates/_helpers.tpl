@@ -36,3 +36,18 @@ app.kubernetes.io/component: database
 {{- define "tidedb.image" -}}
 {{- printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) }}
 {{- end }}
+
+{{/* The Secret with tls.crt, tls.key and ca.crt. */}}
+{{- define "tidedb.tlsSecret" -}}
+{{- default (printf "%s-tls" (include "tidedb.fullname" .)) .Values.tls.existingSecret }}
+{{- end }}
+
+{{/* Where the TLS Secret is mounted in TideDB containers. */}}
+{{- define "tidedb.tlsDir" -}}
+/etc/tidedb/tls
+{{- end }}
+
+{{/* Client API scheme, for the CLI and probes. */}}
+{{- define "tidedb.scheme" -}}
+{{- if .Values.tls.enabled }}https{{ else }}http{{ end }}
+{{- end }}
