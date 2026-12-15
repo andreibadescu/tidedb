@@ -97,6 +97,16 @@ async fn health_stays_open() {
 }
 
 #[tokio::test]
+async fn other_methods_on_the_health_paths_need_a_token() {
+    let n = AuthNode::start(&token_file(&["monitor"])).await;
+    // Only GET and HEAD are probes; any other method is treated like an unknown path.
+    assert_eq!(n.anonymous().post("/health/live").await.status, 401);
+    assert_eq!(n.client("t-monitor").post("/health/live").await.status, 405);
+    assert_eq!(n.failures("missing"), 1);
+    n.node.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn request_without_a_token_is_refused_and_not_written() {
     let n = AuthNode::start(&token_file(&["admin"])).await;
     let anon = n.anonymous();

@@ -226,29 +226,32 @@ async fn invalid_token_file_stops_the_node_before_it_listens() {
 }
 
 #[tokio::test]
-async fn token_file_anyone_may_change_stops_the_node_before_it_listens() {
+async fn token_file_others_may_change_stops_the_node_before_it_listens() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let tokens = dir.path().join("open-tokens");
-    write_token_file(&tokens, &["admin"]);
-    std::fs::set_permissions(&tokens, std::fs::Permissions::from_mode(0o666)).unwrap();
-    let (child, port) = spawn(
-        &dir.path().join("data"),
-        &["--auth-tokens", tokens.to_str().unwrap()],
-        &[],
-    );
-    let out = wait_refused(child);
-    assert!(!out.status.success());
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("--auth-tokens")
-            && stderr.contains("open-tokens")
-            && stderr.contains("mode 0666"),
-        "{stderr}"
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(!stdout.contains("TideDB node starting"), "{stdout}");
-    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+    // 0666: anyone may change it; 0664: its group may.
+    for mode in [0o666, 0o664] {
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = dir.path().join("open-tokens");
+        write_token_file(&tokens, &["admin"]);
+        std::fs::set_permissions(&tokens, std::fs::Permissions::from_mode(mode)).unwrap();
+        let (child, port) = spawn(
+            &dir.path().join("data"),
+            &["--auth-tokens", tokens.to_str().unwrap()],
+            &[],
+        );
+        let out = wait_refused(child);
+        assert!(!out.status.success(), "mode {mode:o}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("--auth-tokens")
+                && stderr.contains("open-tokens")
+                && stderr.contains(&format!("mode {mode:04o}")),
+            "{stderr}"
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(!stdout.contains("TideDB node starting"), "{stdout}");
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+    }
 }
 
 #[tokio::test]

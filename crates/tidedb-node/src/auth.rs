@@ -77,16 +77,19 @@ impl std::str::FromStr for Role {
 }
 
 /// The role a request needs, from its method and the route it matched (`/v1/kv/{key}`), or
-/// `None` for the open health probes. Requests that matched no route need a token of any role.
-/// A route not listed here needs `admin`, so a new endpoint is never open by mistake.
+/// `None` for the open health probes (`GET` and `HEAD` only). Requests that matched no route,
+/// and other methods on the health paths, need a token of any role. A route not listed here
+/// needs `admin`, so a new endpoint is never open by mistake.
 pub fn required_role(method: &Method, route: Option<&str>) -> Option<Role> {
     let Some(route) = route else {
         return Some(Role::Monitor);
     };
+    let read = method == Method::GET || method == Method::HEAD;
     match route {
-        "/health/live" | "/health/ready" => None,
+        "/health/live" | "/health/ready" if read => None,
+        "/health/live" | "/health/ready" => Some(Role::Monitor),
         "/metrics" | "/v1/cluster" => Some(Role::Monitor),
-        "/v1/kv/{key}" if method == Method::GET || method == Method::HEAD => Some(Role::Read),
+        "/v1/kv/{key}" if read => Some(Role::Read),
         "/v1/kv/{key}" => Some(Role::Write),
         _ => Some(Role::Admin),
     }
@@ -212,13 +215,14 @@ pub struct TokenFile {
     content: Vec<u8>,
 }
 
-/// Refuses a token file that any user may change: whoever can write it can give themselves an
-/// admin token. (Reading it is harmless: it holds only hashes.)
+/// Refuses a token file that a user other than its owner may change (group or other users'
+/// write bit): whoever can write it can give themselves an admin token. Reading it is harmless:
+/// it holds only hashes. Kubernetes mounts Secrets read-only (the chart uses 0440).
 fn check_mode(path: &Path, mode: u32) -> Result<(), String> {
-    if mode & 0o002 != 0 {
+    if mode & 0o022 != 0 {
         return Err(format!(
-            "--auth-tokens {} can be changed by any user (mode {:04o}); restrict it with chmod 644 \
-             or stricter",
+            "--auth-tokens {} can be changed by other users (mode {:04o}); restrict it with chmod \
+             644 or stricter",
             path.display(),
             mode & 0o7777
         ));
@@ -226,28 +230,23 @@ fn check_mode(path: &Path, mode: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// Reads the token file after checking its permissions.
-async fn read_file(path: &Path) -> Result<Vec<u8>, String> {
+/// Reads the token file through one open file, checking the permissions of that same file (so
+/// the file cannot be swapped between the check and the read).
+fn read_file(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
     use std::os::unix::fs::MetadataExt;
-    use tokio::io::AsyncReadExt;
     let cannot = |e: std::io::Error| format!("cannot read --auth-tokens {}: {e}", path.display());
-    let mut file = tokio::fs::File::open(path).await.map_err(cannot)?;
-    check_mode(path, file.metadata().await.map_err(cannot)?.mode())?;
+    let mut file = std::fs::File::open(path).map_err(cannot)?;
+    check_mode(path, file.metadata().map_err(cannot)?.mode())?;
     let mut content = Vec::new();
-    file.read_to_end(&mut content).await.map_err(cannot)?;
+    file.read_to_end(&mut content).map_err(cannot)?;
     Ok(content)
 }
 
 impl TokenFile {
     /// Reads and parses the file named by `--auth-tokens`. The error names the file and line.
     pub fn load(path: &Path) -> anyhow::Result<Self> {
-        use std::os::unix::fs::MetadataExt;
-        let cannot = |e: std::io::Error| {
-            anyhow::anyhow!("cannot read --auth-tokens {}: {e}", path.display())
-        };
-        let meta = std::fs::metadata(path).map_err(cannot)?;
-        check_mode(path, meta.mode()).map_err(anyhow::Error::msg)?;
-        let content = std::fs::read(path).map_err(cannot)?;
+        let content = read_file(path).map_err(anyhow::Error::msg)?;
         let tokens = Tokens::parse(&content)
             .map_err(|e| anyhow::anyhow!("--auth-tokens {} {e}", path.display()))?;
         Ok(Self {
@@ -342,7 +341,10 @@ impl Auth {
     /// Reads the token file and, if it changed, uses the new tokens; a file that cannot be read
     /// or parsed is logged once and the previous tokens stay in effect.
     pub async fn reload(&self) {
-        let read = read_file(&self.path).await;
+        let path = self.path.clone();
+        let read = tokio::task::spawn_blocking(move || read_file(&path))
+            .await
+            .unwrap_or_else(|e| Err(format!("reading the token file failed: {e}")));
         let mut state = self.state.write().unwrap();
         let problem = match read {
             Ok(content) if state.content.as_ref() == Some(&content) => return,
@@ -533,6 +535,10 @@ mod tests {
         let need = |m: Method, r: &str| required_role(&m, Some(r));
         assert_eq!(need(Method::GET, "/health/live"), None);
         assert_eq!(need(Method::GET, "/health/ready"), None);
+        assert_eq!(need(Method::HEAD, "/health/ready"), None);
+        // Other methods on the probe paths are not probes: any token, then 405.
+        assert_eq!(need(Method::POST, "/health/live"), Some(Role::Monitor));
+        assert_eq!(need(Method::DELETE, "/health/ready"), Some(Role::Monitor));
         assert_eq!(need(Method::GET, "/metrics"), Some(Role::Monitor));
         assert_eq!(need(Method::GET, "/v1/cluster"), Some(Role::Monitor));
         assert_eq!(need(Method::GET, "/v1/kv/{key}"), Some(Role::Read));
@@ -631,13 +637,15 @@ mod tests {
         assert!(auth.file_valid());
         assert!(auth.check(Some(&h("tb")), Role::Read).is_ok());
 
-        // A file anyone may change is not used, even with the same content, until it is fixed.
-        chmod(&path, 0o666);
-        auth.reload().await;
-        assert!(!auth.file_valid());
-        chmod(&path, 0o644);
-        auth.reload().await;
-        assert!(auth.file_valid());
+        // A file others may change is not used, even with the same content, until it is fixed.
+        for mode in [0o666, 0o664] {
+            chmod(&path, mode);
+            auth.reload().await;
+            assert!(!auth.file_valid(), "mode {mode:o}");
+            chmod(&path, 0o644);
+            auth.reload().await;
+            assert!(auth.file_valid());
+        }
     }
 
     fn chmod(path: &Path, mode: u32) {
@@ -646,11 +654,11 @@ mod tests {
     }
 
     #[test]
-    fn a_token_file_anyone_may_change_is_refused() {
+    fn a_token_file_others_may_change_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("open-tokens");
         std::fs::write(&path, line("a", "admin", "ta")).unwrap();
-        for mode in [0o666, 0o602] {
+        for mode in [0o666, 0o602, 0o664, 0o620] {
             chmod(&path, mode);
             let e = TokenFile::load(&path).err().unwrap().to_string();
             assert!(
@@ -660,8 +668,8 @@ mod tests {
                 "{e}"
             );
         }
-        // Readable by everyone or writable by the group is fine: the file holds only hashes.
-        for mode in [0o644, 0o664, 0o440, 0o600] {
+        // Readable by everyone is fine: the file holds only hashes.
+        for mode in [0o644, 0o640, 0o440, 0o600, 0o400] {
             chmod(&path, mode);
             assert!(TokenFile::load(&path).is_ok(), "mode {mode:o}");
         }
