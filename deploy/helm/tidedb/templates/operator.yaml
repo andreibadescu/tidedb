@@ -92,6 +92,9 @@ spec:
           command: [tidedb-operator, run]
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: health
+              containerPort: 8080
           env:
             - name: TIDEDB_OPERATOR_CLUSTER
               value: {{ $fullname }}
@@ -110,6 +113,8 @@ spec:
               value: {{ .Values.config.logFormat | quote }}
             - name: TIDEDB_LOG_LEVEL
               value: {{ .Values.config.logLevel | quote }}
+            - name: TIDEDB_OPERATOR_HEALTH_LISTEN
+              value: "0.0.0.0:8080"
             {{- if .Values.tls.enabled }}
             - name: TIDEDB_CA_CERT
               value: {{ include "tidedb.tlsDir" . }}/ca.crt
@@ -118,6 +123,22 @@ spec:
             - name: TIDEDB_TOKEN_FILE
               value: {{ include "tidedb.authDir" . }}/admin-token
             {{- end }}
+          # Live: no reconcile pass stuck for more than 5 minutes. Ready: the last pass succeeded
+          # (it read the TideDBCluster and the StatefulSet and wrote the status).
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: health
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: health
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
           resources:
             {{- toYaml .Values.operator.resources | nindent 12 }}
           {{- if or .Values.tls.enabled .Values.auth.enabled }}

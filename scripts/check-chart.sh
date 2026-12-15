@@ -130,6 +130,16 @@ has "$deploy" "- key: admin-token" "operator Deployment"
 for s in "tls.key" "key: tokens" "monitor-token" "subPath:"; do
   lacks "$deploy" "$s" "operator Deployment"
 done
+# Health checks: the port, the listen address and both probes on that port.
+grep -A1 -- "- name: health$" <<<"$deploy" | grep -qF "containerPort: 8080" ||
+  fail "operator Deployment: no health port 8080"
+grep -A1 -- "- name: TIDEDB_OPERATOR_HEALTH_LISTEN$" <<<"$deploy" | grep -qF 'value: "0.0.0.0:8080"' ||
+  fail "operator Deployment: the health endpoints do not listen on 0.0.0.0:8080"
+for probe in "livenessProbe:/health/live" "readinessProbe:/health/ready"; do
+  grep -A3 -- "^ *${probe%%:*}:$" <<<"$deploy" | tr -d ' ' | tr '\n' ' ' |
+    grep -qF "${probe%%:*}: httpGet: path:${probe#*:} port:health" ||
+    fail "operator Deployment: no ${probe%%:*} on ${probe#*:} (port health)"
+done
 if grep -qx ' *app.kubernetes.io/name: tidedb' <<<"$deploy"; then
   fail "operator Deployment: carries the nodes' name label (the Services would select it)"
 fi

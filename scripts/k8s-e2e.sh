@@ -14,7 +14,9 @@
 # reads and writes through the Service, (with --auth) refused requests and a token added
 # without restarts, recovery from a deleted pod, a rolling restart under load, scaling out to 4
 # and back in to 3 (with the scale-down script, or with --operator through helm upgrade while a
-# client writes), and the metrics of every pod (read with `tidedb metrics` inside the pods).
+# client writes, checking the operator's probes and that the API server refuses writes based on
+# an old resourceVersion), and the metrics of every pod (read with `tidedb metrics` inside the
+# pods).
 # The single-quoted scripts run inside the client pod and expand there.
 # shellcheck disable=SC2016
 set -euo pipefail
@@ -144,6 +146,18 @@ if $OPERATOR; then
     fail "the API server accepted replicas: 0"
   grep -q "should be greater than or equal to 1" <<<"$refused" || fail "replicas: 0 refused for another reason: $refused"
   echo "replicas: 0 refused by the API server ($(grep -o 'spec.replicas[^"]*' <<<"$refused" | head -1))"
+  # The operator's writes carry the resourceVersion it read; the API server must refuse writes
+  # based on an old one. Server-side dry runs: nothing changes even if one were accepted.
+  for sub in status scale; do
+    case $sub in
+      status) object=tidedbcluster/$RELEASE patch='{"metadata":{"resourceVersion":"1"},"status":{"message":"stale"}}' ;;
+      scale) object=statefulset/$RELEASE patch='{"metadata":{"resourceVersion":"1"},"spec":{"replicas":3}}' ;;
+    esac
+    refused=$(k patch "$object" --subresource "$sub" --type merge -p "$patch" --dry-run=server 2>&1) &&
+      fail "the API server accepted a $sub patch with a stale resourceVersion"
+    grep -q "the object has been modified" <<<"$refused" || fail "stale $sub patch refused for another reason: $refused"
+    echo "stale $sub patch on $object refused: $(grep -o 'Operation cannot be fulfilled on [^:]*' <<<"$refused")"
+  done
 fi
 
 if $AUTH; then
@@ -277,6 +291,13 @@ if $OPERATOR; then
     grep -q "^$reason " <<<"$events" || fail "no $reason event on the TideDBCluster"
   done
   k get tidedbcluster "$RELEASE"
+  # The operator kept passing its probes through the scale-out and the scale-in.
+  op_pod=$(k get pod -l "app.kubernetes.io/name=tidedb-operator,app.kubernetes.io/instance=$RELEASE" \
+    -o jsonpath='{.items[0].metadata.name}')
+  op_state=$(k get pod "$op_pod" -o jsonpath='{.spec.containers[0].livenessProbe.httpGet.path} {.spec.containers[0].readinessProbe.httpGet.path} {.status.containerStatuses[0].ready} {.status.containerStatuses[0].restartCount}')
+  [[ $op_state == "/health/live /health/ready true 0" ]] ||
+    fail "operator pod $op_pod: expected both probes, ready and no restart, got '$op_state'"
+  echo "operator pod $op_pod: liveness /health/live, readiness /health/ready, ready, 0 restarts"
 else
   step "scale in to 3 (decommission first)"
   scripts/k8s-scale-down.sh "$RELEASE" 3 -n "$NS"
