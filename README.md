@@ -37,7 +37,7 @@ accepting reads and writes. When the node returns, the others catch it up automa
 | Area | What TideDB does | Read more |
 |---|---|---|
 | Storage | LSM tree: write-ahead log with **group commit**, memtable, SSTables with **bloom filters** and checksums, **size-tiered compaction**, crash recovery that ignores torn writes | [storage](docs/architecture.md#storage-engine-one-node) |
-| Partitioning | **Consistent hashing** with 128 virtual nodes per node; adding a node moves only the keys it takes over | [partitioning](docs/architecture.md#partitioning-which-nodes-store-a-key) |
+| Partitioning | **Consistent hashing** with 128 virtual nodes per node; adding a node moves only the keys it takes over; **zone-aware replicas** put each key's copies in different racks or availability zones, so losing a zone keeps every key at `quorum` | [partitioning](docs/architecture.md#partitioning-which-nodes-store-a-key), [zones](docs/operations.md#zones) |
 | Membership | **Gossip** (push-pull) with seed nodes, generation/version merge rules, local **failure detection** | [membership](docs/architecture.md#membership-who-is-in-the-cluster) |
 | Replication | N copies (default 3), per-request consistency **`one` / `quorum` / `all`**, **strict quorum** so quorum reads see quorum writes | [replication](docs/architecture.md#replication-keeping-n-copies) |
 | Conflicts | **Hybrid logical clocks** + last-write-wins; tombstones for deletes | [timestamps](docs/architecture.md#timestamps-and-last-write-wins) |
@@ -125,10 +125,10 @@ tidedb --node 127.0.0.1:7090 get user:42
 # Crash node 2 (SIGKILL). After ~5 s the others mark it down.
 scripts/cluster.sh kill 2
 sleep 6 && tidedb cluster status
-#    NODE ID   ADDRESS         PEER ADDRESS    STATUS  OWNS   GEN
-# *  017fc7a2  127.0.0.1:7070  127.0.0.1:7071  up      33.6%  1
-#    65394965  127.0.0.1:7080  127.0.0.1:7081  down    32.1%  1
-#    91e6092e  127.0.0.1:7090  127.0.0.1:7091  up      34.3%  1
+#    NODE ID   ADDRESS         PEER ADDRESS    ZONE  STATUS  OWNS   GEN
+# *  017fc7a2  127.0.0.1:7070  127.0.0.1:7071  -     up      33.6%  1
+#    65394965  127.0.0.1:7080  127.0.0.1:7081  -     down    32.1%  1
+#    91e6092e  127.0.0.1:7090  127.0.0.1:7091  -     up      34.3%  1
 
 # Quorum (2 of 3) still works. "all" cannot, and says why.
 tidedb put order:1 paid
@@ -278,11 +278,11 @@ scripts/vm delete                               # clean up after --keep or an in
 Possible next steps, roughly in order of value. Each would be planned as an OpenSpec change
 first.
 
-- **Zone-aware replicas, then several regions.** First, place the N copies of a key in
-  different racks or zones, so that losing a whole zone keeps every key readable. Then
-  replication across regions: a replication factor per region and a consistency level that
-  waits only for a quorum of the replicas in the coordinator's region, with hints and repair
-  carrying writes between regions.
+- **Several regions.** Building on zones: a replication factor per region and a consistency
+  level that waits only for a quorum of the replicas in the coordinator's region, with hints
+  and repair carrying writes between regions.
+- **Zones in the Helm chart.** Give each pod its node's zone, for example with one StatefulSet
+  per zone.
 - **Operations.** Backup schedules in the operator (a CronJob does it today), metrics and leader
   election for the operator, node certificates reloaded
   without a restart, and rolling upgrades of the on-disk format (each data directory already

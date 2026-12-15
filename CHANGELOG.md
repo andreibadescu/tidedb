@@ -7,6 +7,14 @@ and the project uses [semantic versioning](https://semver.org/).
 
 ### Added
 
+- **Zone-aware replicas.** `--zone` (`TIDEDB_ZONE`) names a node's rack or availability zone,
+  and each key's copies go to different zones first: with replication factor 3 and three zones,
+  one copy per zone, so losing a zone keeps every key readable and writable at `quorum`. Nodes
+  without a zone count as one zone, so clusters without zones keep their placement. The zone
+  is stored in `node.json` and a start with another zone is refused. Zones travel at the end of
+  the gossip and join messages, which 0.2 nodes still read, so a rolling upgrade keeps working;
+  give nodes zones once every node is upgraded. `GET /v1/cluster` gives each member's `zone`
+  and `tidedb cluster status` shows a `ZONE` column.
 - **Paged scans.** `GET /v1/scan?cursor=&limit=&consistency=&values=` returns every key one page
   at a time in token order, merged from as many replicas as the consistency level needs (newest
   version of each key, deleted keys left out, values in base64), for the `read` role. The cursor
@@ -16,7 +24,8 @@ and the project uses [semantic versioning](https://semver.org/).
   `tidedb_requests_total{op="scan"}`, replica requests as
   `tidedb_replica_requests_total{kind="scan"}`.
 - **Storage engine:** `Engine::scan_page` reads one page of a token interval, starting at the
-  SSTable block that holds the start position.
+  SSTable block that holds the start position. A byte limit of 0 counts as 1, so a page always
+  holds a record when one follows; a record larger than the page budget comes alone.
 - **Backups and restore.** `tidedb cluster snapshot --to DIR|s3://BUCKET/PREFIX` takes a
   snapshot on every node (a memtable flush plus hard links of the SSTables, no copy on the
   node), copies the files to a directory or S3-compatible object storage (AWS Signature

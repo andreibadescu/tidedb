@@ -71,6 +71,12 @@ temporarily broken on purpose (a "mutation") to confirm the test fails, then res
 | A storage page starts at the right SSTable block | the start block off by one (the block after the one holding the start position) | `pages_cover_a_range` and the model-based property test fail |
 | A storage page continues after its start position | the SSTable iterator ignores the start position | `pages_cover_a_range` and the property test fail ("a page went back") |
 | A storage page cut short in a memtable ends there | the memtable's cut ignored | `pages_cover_a_range` and the property test fail |
+| Each key's copies go to different zones | the first pass of the walk ignores zones (every node its own zone) | `copies_land_in_different_zones` and `fewer_zones_than_copies_still_gives_n_nodes` fail |
+| Fewer zones than copies still gives N nodes | the second pass of the walk skipped | `fewer_zones_than_copies_still_gives_n_nodes`, `placement_without_zones_is_unchanged` and 3 older ring tests fail |
+| Zones reach every node | gossip messages send empty zones | `zones_reach_every_node`, `losing_a_zone_keeps_every_key_readable` and `adding_a_zone_to_a_running_cluster` fail (nodes other than the seed place keys without the zones) |
+| A zone, once known, is kept | a newer state without a zone replaces the known one | `known_zones_are_kept_and_rebuild_the_ring` fails |
+| Messages from 0.2 nodes are read | the added field passes decoding errors on instead of reading "no zones" | `messages_from_0_2_nodes_read_without_zones` fails |
+| A storage page always makes progress | the byte limit of 0 not raised to 1 | `zero_limits_still_make_progress` fails (an empty page with "more follows") |
 | A replica answer cut short hides no key | the coordinator's merge ignores "more follows" | `merge_stops_at_a_short_answer`, `short_replica_answer_hides_no_key` (11 of the 20 live large keys missing), `scan_visits_every_key_once` (818 of 900 keys) and `scan_resumes_after_a_node_joins` (583 of 600) fail |
 
 Two of these checks found real problems in the tests themselves (the first property test
@@ -501,3 +507,43 @@ These come from the `add-paged-scans` change.
 | Resume a failed scan | `tidedb-cli/tests/cli.rs::failed_scan_prints_the_cursor_to_resume_from`, `::scan_failing_after_some_pages_keeps_the_printed_lines` |
 | Roles limit what a token can do (now with scans) | `tidedb-node/tests/auth.rs::roles_limit_what_a_token_can_do`; `tidedb-node/src/auth.rs::each_route_needs_its_role` |
 | Scan pages are counted | `tidedb-node/tests/metrics.rs::scan_pages_are_counted` |
+
+## Zone scenarios
+
+These come from the `add-zone-aware-replicas` change.
+
+### data-partitioning (zones)
+
+| Scenario | Test |
+|---|---|
+| Three distinct replicas (unchanged) | `tidedb-node/src/ring.rs::replica_lists_hold_distinct_nodes` |
+| Small cluster (unchanged) | `tidedb-node/src/ring.rs::small_cluster_uses_every_node` |
+| Adding a node (unchanged) | `tidedb-node/src/ring.rs::adding_a_node_moves_only_keys_it_takes_over` |
+| Membership changes with zones | `tidedb-node/src/ring.rs::membership_changes_with_zones_replace_at_most_one_member` |
+| Copies in different zones | `tidedb-node/src/ring.rs::copies_land_in_different_zones` |
+| Fewer zones than copies | `tidedb-node/src/ring.rs::fewer_zones_than_copies_still_gives_n_nodes` |
+| Placement without zones is unchanged | `tidedb-node/src/ring.rs::placement_without_zones_is_unchanged` |
+| Losing a zone keeps every key readable | `tidedb-node/tests/zones.rs::losing_a_zone_keeps_every_key_readable` |
+| Invalid zone | `tidedb-node/src/config.rs::invalid_values_name_the_setting` |
+
+### cluster-membership, client-api, cli-client (zones)
+
+| Scenario | Test |
+|---|---|
+| Restart keeps identity (unchanged) | `tidedb-node/src/identity.rs::restart_keeps_identity_and_bumps_generation` |
+| Wrong cluster (unchanged) | `tidedb-node/src/identity.rs::wrong_cluster_names_both` |
+| Zone change refused | `tidedb-node/src/identity.rs::zone_is_pinned_at_first_start`, `::identity_from_before_zones_has_no_zone` |
+| Zones reach every node | `tidedb-node/tests/zones.rs::zones_reach_every_node`; `tidedb-node/src/membership.rs::known_zones_are_kept_and_rebuild_the_ring` |
+| Messages stay readable by 0.2 nodes | `tidedb-node/src/protocol.rs::messages_stay_readable_by_0_2_nodes`, `::messages_from_0_2_nodes_read_without_zones`, `::a_zone_list_of_the_wrong_length_is_ignored` |
+| Adding a zone to a running cluster | `tidedb-node/tests/zones.rs::adding_a_zone_to_a_running_cluster` |
+| Inspect a three-node cluster (unchanged) | `tidedb-node/tests/membership.rs::cluster_status_lists_all_members_with_shares_adding_up_to_100` |
+| Status shows zones | `tidedb-node/tests/zones.rs::zones_reach_every_node` |
+| Status table | `tidedb-cli/tests/cli.rs::cluster_status_shows_one_row_per_node` |
+| Status table with zones | `tidedb-cli/tests/cli.rs::cluster_status_shows_zones` |
+
+### storage-engine, scans (review follow-up)
+
+| Scenario | Test |
+|---|---|
+| Zero limits still make progress | `tidedb-storage/src/engine.rs::zero_limits_still_make_progress` |
+| Invalid scan parameters (unchanged; the page size note added) | `tidedb-node/tests/scan.rs::invalid_scan_parameters_are_refused` |

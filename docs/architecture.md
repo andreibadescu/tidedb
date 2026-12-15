@@ -308,6 +308,42 @@ writes.
 or they would disagree about where keys live. A node with different values is refused when
 it tries to join.
 
+**Zones: copies in different failure domains.** Nodes in the same rack or cloud availability
+zone can fail together (one power supply, one network). If two of a key's three copies sit in
+that zone, losing it loses `quorum` for the key. So each node can name its zone (`--zone`), and
+the walk round the ring changes slightly:
+
+1. Walking clockwise from the key, take a node only if its zone holds no copy yet. Stop at N
+   nodes, or when every zone holds a copy.
+2. If fewer than N were taken (fewer zones than copies), walk again from the key and take the
+   next nodes not taken yet.
+
+```
+  ring order from the key:  A(z1)  B(z1)  C(z2)  D(z1)  E(z3)
+  without zones:            A, B, C           (the first 3 distinct nodes)
+  with zones:               A, C, E           (one per zone; B and D are skipped)
+```
+
+The first node clockwise is always taken, so each node's primary share stays the same. Nodes
+without a zone count as one zone: then step 1 takes only the first node and step 2 the next
+ones, which is exactly the placement without zones, so a cluster without zones keeps its data
+where it is. Adding or removing a node still replaces at most one copy of any key (a property
+test checks it on random clusters with zones), so a join or leave never leaves more than one
+copy of a key without its data while it streams.
+
+Copies follow zones, not nodes: with three zones of 1, 1 and 2 nodes, each single node holds a
+copy of every key. Zones should have the same number of nodes. A node's zone is stored in
+`node.json` and never changes, because moving a node between zones would change the copies of
+many keys at once without streaming them.
+
+**Zones in gossip, without breaking older nodes.** Node-to-node messages are postcard: fields
+written one after the other, without names. A new field in the middle of a member's entry would
+make the message unreadable for a node of version 0.2 during a rolling upgrade. So the zones
+travel in one list at the very end of each gossip and join message (`zones[i]` belongs to the
+i-th member). A 0.2 node stops reading before it; a message from a 0.2 node simply ends earlier,
+which reads as "no zones". A node keeps a member's zone once it knows it, so a newer heartbeat
+relayed by a 0.2 node cannot erase it.
+
 **Trade-off.** More virtual nodes give better balance, but there are more ranges to compare
 during repair, and gossip messages get bigger (each node's tokens are gossiped).
 Cassandra lowered its default from 256 to 16 by placing tokens smartly instead of randomly.
