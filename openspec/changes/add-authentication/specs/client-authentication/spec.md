@@ -4,8 +4,8 @@
 A node SHALL accept `--auth-tokens FILE` (`TIDEDB_AUTH_TOKENS`); without it the client API SHALL
 stay open, as before. The file SHALL list one token per line as `NAME ROLE sha256:HEX`, HEX being
 the token's SHA-256 in lowercase hex, and blank lines and `#` comments SHALL be ignored. A file
-that cannot be read, has an invalid line, repeats a name or a hash, or lists no tokens SHALL stop
-the node before it listens, with an error naming the file and the line.
+that cannot be read, any user may write, has an invalid line, repeats a name or a hash, or lists
+no tokens SHALL stop the node before it listens, with an error naming the file and the line.
 
 #### Scenario: Open without a token file
 - **WHEN** a node starts without `--auth-tokens`
@@ -14,6 +14,10 @@ the node before it listens, with an error naming the file and the line.
 #### Scenario: Invalid token file rejected
 - **WHEN** a node starts with a token file whose third line has the role `owner`
 - **THEN** it exits with a non-zero code before listening, and the error names the file and line 3
+
+#### Scenario: Token file anyone may change rejected
+- **WHEN** a node starts with a valid token file whose mode is 0666
+- **THEN** it exits with a non-zero code before listening, and the error names the file and its mode
 
 ### Requirement: Bearer tokens
 With a token file, every client API request except `GET /health/live` and `GET /health/ready`
@@ -52,7 +56,8 @@ naming the role needed.
 ### Requirement: Token file changes without a restart
 A node SHALL notice a change to its token file within 5 seconds. A changed file that is valid
 SHALL replace the tokens without a restart. A changed file that cannot be read or is invalid
-SHALL be logged as an error and SHALL leave the previous tokens in effect.
+SHALL be logged as an error and SHALL leave the previous tokens in effect, as SHALL a file that
+any user may write.
 
 #### Scenario: Token revoked without a restart
 - **WHEN** a token's line is removed from the token file of a running node and a new token's line is added

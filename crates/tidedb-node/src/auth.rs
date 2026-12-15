@@ -212,11 +212,42 @@ pub struct TokenFile {
     content: Vec<u8>,
 }
 
+/// Refuses a token file that any user may change: whoever can write it can give themselves an
+/// admin token. (Reading it is harmless: it holds only hashes.)
+fn check_mode(path: &Path, mode: u32) -> Result<(), String> {
+    if mode & 0o002 != 0 {
+        return Err(format!(
+            "--auth-tokens {} can be changed by any user (mode {:04o}); restrict it with chmod 644 \
+             or stricter",
+            path.display(),
+            mode & 0o7777
+        ));
+    }
+    Ok(())
+}
+
+/// Reads the token file after checking its permissions.
+async fn read_file(path: &Path) -> Result<Vec<u8>, String> {
+    use std::os::unix::fs::MetadataExt;
+    use tokio::io::AsyncReadExt;
+    let cannot = |e: std::io::Error| format!("cannot read --auth-tokens {}: {e}", path.display());
+    let mut file = tokio::fs::File::open(path).await.map_err(cannot)?;
+    check_mode(path, file.metadata().await.map_err(cannot)?.mode())?;
+    let mut content = Vec::new();
+    file.read_to_end(&mut content).await.map_err(cannot)?;
+    Ok(content)
+}
+
 impl TokenFile {
     /// Reads and parses the file named by `--auth-tokens`. The error names the file and line.
     pub fn load(path: &Path) -> anyhow::Result<Self> {
-        let content = std::fs::read(path)
-            .map_err(|e| anyhow::anyhow!("cannot read --auth-tokens {}: {e}", path.display()))?;
+        use std::os::unix::fs::MetadataExt;
+        let cannot = |e: std::io::Error| {
+            anyhow::anyhow!("cannot read --auth-tokens {}: {e}", path.display())
+        };
+        let meta = std::fs::metadata(path).map_err(cannot)?;
+        check_mode(path, meta.mode()).map_err(anyhow::Error::msg)?;
+        let content = std::fs::read(path).map_err(cannot)?;
         let tokens = Tokens::parse(&content)
             .map_err(|e| anyhow::anyhow!("--auth-tokens {} {e}", path.display()))?;
         Ok(Self {
@@ -311,7 +342,7 @@ impl Auth {
     /// Reads the token file and, if it changed, uses the new tokens; a file that cannot be read
     /// or parsed is logged once and the previous tokens stay in effect.
     pub async fn reload(&self) {
-        let read = tokio::fs::read(&self.path).await;
+        let read = read_file(&self.path).await;
         let mut state = self.state.write().unwrap();
         let problem = match read {
             Ok(content) if state.content.as_ref() == Some(&content) => return,
@@ -332,9 +363,9 @@ impl Auth {
                     Err(e) => format!("--auth-tokens {} {e}", self.path.display()),
                 }
             }
-            Err(e) => {
+            Err(problem) => {
                 state.content = None;
-                format!("cannot read --auth-tokens {}: {e}", self.path.display())
+                problem
             }
         };
         if state.error.as_ref() != Some(&problem) {
@@ -599,6 +630,41 @@ mod tests {
         auth.reload().await;
         assert!(auth.file_valid());
         assert!(auth.check(Some(&h("tb")), Role::Read).is_ok());
+
+        // A file anyone may change is not used, even with the same content, until it is fixed.
+        chmod(&path, 0o666);
+        auth.reload().await;
+        assert!(!auth.file_valid());
+        chmod(&path, 0o644);
+        auth.reload().await;
+        assert!(auth.file_valid());
+    }
+
+    fn chmod(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn a_token_file_anyone_may_change_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("open-tokens");
+        std::fs::write(&path, line("a", "admin", "ta")).unwrap();
+        for mode in [0o666, 0o602] {
+            chmod(&path, mode);
+            let e = TokenFile::load(&path).err().unwrap().to_string();
+            assert!(
+                e.contains("--auth-tokens")
+                    && e.contains("open-tokens")
+                    && e.contains(&format!("mode {mode:04o}")),
+                "{e}"
+            );
+        }
+        // Readable by everyone or writable by the group is fine: the file holds only hashes.
+        for mode in [0o644, 0o664, 0o440, 0o600] {
+            chmod(&path, mode);
+            assert!(TokenFile::load(&path).is_ok(), "mode {mode:o}");
+        }
     }
 
     #[test]

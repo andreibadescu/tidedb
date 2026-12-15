@@ -189,10 +189,12 @@ ops          admin    sha256:51d2e8...
 One token per line: a name (1 to 64 letters, digits, `.`, `_` or `-`, shown in logs), a role,
 and `sha256:` followed by the SHA-256 of the token. Blank lines and lines starting with `#` are
 ignored. The file holds only hashes, so a copy of it does not let anyone in, but it decides who
-may do what: keep it writable only by the operator.
+may do what: keep it writable only by the operator. The node refuses a token file that any user
+may write (mode `666` and the like), since whoever can write it can give themselves an admin
+token.
 
-A file that cannot be read, has a bad line, repeats a name or a hash, or lists no tokens stops
-the node at startup, naming the file and the line.
+A file that cannot be read, any user may write, has a bad line, repeats a name or a hash, or
+lists no tokens stops the node at startup, naming the file and the line (or its mode).
 
 **Changes take effect without a restart.** The node checks the file every 2 seconds. A changed,
 valid file replaces the tokens at once (logged as `token file reloaded`). A changed file that

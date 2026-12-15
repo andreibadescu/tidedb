@@ -302,6 +302,7 @@ known test tokens (`tidedb_node::auth::hash_field`); the CLI tests also use `tid
 |---|---|
 | Open without a token file | `tidedb-node/tests/auth.rs::open_without_a_token_file` |
 | Invalid token file rejected | `tidedb-node/tests/process.rs::invalid_token_file_stops_the_node_before_it_listens`, `src/auth.rs::bad_lines_are_named_by_number`, `src/auth.rs::load_errors_name_the_file` |
+| Token file anyone may change rejected | `tidedb-node/tests/process.rs::token_file_anyone_may_change_stops_the_node_before_it_listens`, `src/auth.rs::a_token_file_anyone_may_change_is_refused` |
 | Health stays open | `tidedb-node/tests/auth.rs::health_stays_open` |
 | Request without a token refused | `tidedb-node/tests/auth.rs::request_without_a_token_is_refused_and_not_written` |
 | Unknown token refused | `tidedb-node/tests/auth.rs::unknown_token_is_refused` |

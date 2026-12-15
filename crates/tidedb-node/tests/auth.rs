@@ -197,6 +197,11 @@ async fn roles_limit_what_a_token_can_do() {
     }
     // monitor: 4 refused, read: 3, write: 1, admin: 0.
     assert_eq!(n.failures("forbidden"), 8);
+    // An endpoint that does not exist needs a token of any role, then answers 404.
+    assert_eq!(
+        n.client("t-monitor").get_path("/v1/nothing").await.status,
+        404
+    );
     n.node.shutdown().await.unwrap();
 }
 
