@@ -76,6 +76,7 @@ temporarily broken on purpose (a "mutation") to confirm the test fails, then res
 | Zones reach every node | gossip messages send empty zones | `zones_reach_every_node`, `losing_a_zone_keeps_every_key_readable` and `adding_a_zone_to_a_running_cluster` fail (nodes other than the seed place keys without the zones) |
 | A zone, once known, is kept | a newer state without a zone replaces the known one | `known_zones_are_kept_and_rebuild_the_ring` (now `known_locations_are_kept_and_rebuild_the_ring`) fails |
 | A restarted seed writes to its real replicas | the stored members not loaded at start | `restarted_seed_keeps_its_view` fails (the restarted seed's ring has 1 node instead of 3) |
+| A member state without ring positions is not merged | the empty-tokens check in `Membership::merge` removed | `states_without_ring_positions_are_ignored` fails (the new member without tokens is in the view) |
 | A damaged member file is not merged | `load` skips the duplicate-member check, or (separately) the empty-tokens check | `a_member_listed_twice_or_without_tokens_is_refused` fails at the matching assertion |
 | Messages from 0.2 nodes are read | the added field passes decoding errors on instead of reading "no zones" | `messages_from_0_2_nodes_read_without_zones` (now `..._without_locations`) fails |
 | Each region holds its own copies | a region's zone walk not limited to its own nodes | `copies_per_region`, `same_number_of_copies_in_each_region` and `membership_changes_with_regions_replace_at_most_one_member` fail |

@@ -169,6 +169,22 @@ so turning it on later makes every pod whose node has a zone label refuse to sta
 cluster to zones, install a new release with it on and copy the data across with
 [backup and restore](operations.md#backups-and-restore).
 
+Kubernetes copies the labels only once, when the pod is bound to its node, and only if the
+node has them at that moment ([kubernetes#143308](https://github.com/kubernetes/kubernetes/issues/143308)).
+Clusters where something adds the labels shortly after the node registers (an external cloud
+controller manager, Karpenter) have a window of a few seconds in which a pod gets no labels.
+Pods that tolerate every taint are the ones bound in that window, so keep `tolerations` narrow
+(the default is none). A pod that lost the race starts without a zone or region, and its data
+directory pins that. Nodes without a region count as one region, so in a cluster with regions
+that node is a region of its own and, with a number as the replication factor, holds a copy of
+every key (with a list of regions it refuses to start instead). When the pod is later
+rescheduled with the labels, it refuses to start because its zone changed. After installing,
+and after adding Kubernetes nodes, check that `tidedb cluster status` shows a zone and region
+for every member. To fix a member without them, run `tidedb cluster decommission` in its pod,
+wait until pod 0 sees it as `left`, then delete its volume claim (`data-<statefulset>-<n>`)
+and its pod: the StatefulSet recreates both, and the new pod takes its node's labels and joins
+as a new node.
+
 ### TLS
 
 ```bash

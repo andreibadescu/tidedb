@@ -180,7 +180,9 @@ An SSTable is never modified after it is written. Its layout:
 - **Atomic files.** Files are written under a `.tmp` name, fsynced and then renamed. A rename
   is atomic, so a crash leaves either no file or a complete file. The list of live SSTables
   is kept in a small `MANIFEST` file, replaced the same way. Files not listed in it are
-  leftovers from a crash and are deleted at startup.
+  leftovers from a crash and are deleted at startup. The node's own small files, `node.json`
+  (its identity) and `members.json` (the members it knows), are replaced the same way, with
+  the directory fsynced after the rename so the rename itself survives a power loss.
 - **Corruption.** Every checksum is verified when a file is opened. A damaged file stops the
   node from starting, with an error naming the file, instead of serving wrong data.
 
@@ -423,7 +425,8 @@ Each node's entry in the view has a **generation** (incremented on every restart
 in `node.json`) and a **version** (incremented on every heartbeat and state change). When two
 views disagree about a node, the entry with the higher `(generation, version)` wins. Fresh
 news always replaces stale rumours, and after a restart the node's new generation, including
-a new address, wins over everything said about its previous run.
+a new address, wins over everything said about its previous run. Every member owns at least
+one ring position, so an entry without any (a damaged message) is ignored rather than merged.
 
 ### Failure detection: deciding locally
 

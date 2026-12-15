@@ -9,6 +9,11 @@
 //! A member's location (zone and region) never changes (its identity pins it), so once known
 //! it is kept: a newer state that arrives without one (relayed by a 0.2 node, which does not
 //! know locations) keeps it, and any state with a location fills in a missing one.
+//!
+//! Every member owns at least one ring position (`--vnodes` is 1 or more), so a received state
+//! without any cannot come from a working node and is ignored: merged, it would sit in the view
+//! with no part of the ring and be written to `members.json`, which then fails its check at the
+//! next start.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
@@ -196,6 +201,13 @@ impl Membership {
         let mut members = self.members.lock().unwrap();
         let now = Instant::now();
         for mut state in incoming {
+            if state.tokens.is_empty() {
+                tracing::debug!(
+                    peer = short(&state.id.to_string()),
+                    "ignoring a member state without ring positions"
+                );
+                continue;
+            }
             if state.id == self.me {
                 let me = &members[&self.me].state;
                 if state.status == Status::Left && state.newer_than(me) && me.status != Status::Left
@@ -449,6 +461,29 @@ mod tests {
         assert_eq!(
             m.get(Uuid::from_u128(2)).unwrap().state.status,
             Status::Leaving
+        );
+    }
+
+    #[test]
+    fn states_without_ring_positions_are_ignored() {
+        let m = membership();
+        let mut unknown = state(2, 1, 5, Status::Up);
+        unknown.tokens.clear();
+        m.merge(vec![unknown]);
+        assert!(
+            m.get(Uuid::from_u128(2)).is_none(),
+            "a new member without tokens"
+        );
+
+        m.merge(vec![state(3, 1, 5, Status::Up)]);
+        let mut newer = state(3, 1, 6, Status::Leaving);
+        newer.tokens.clear();
+        m.merge(vec![newer]);
+        let kept = m.get(Uuid::from_u128(3)).unwrap().state;
+        assert_eq!(
+            (kept.version, kept.status, kept.tokens.is_empty()),
+            (5, Status::Up, false),
+            "a newer state without tokens"
         );
     }
 

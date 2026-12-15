@@ -72,7 +72,13 @@ and the project uses [semantic versioning](https://semver.org/).
   start from them, so a restarted seed writes to the real replicas at once. Found by the kind
   end-to-end test (acknowledged writes missing after a rolling restart). The file is forced to
   disk (file and directory) unless `--unsafe-no-fsync` is set, and a file that lists a member
-  twice or a member without tokens is ignored like an unreadable one.
+  twice or a member without tokens is ignored like an unreadable one. A received member state
+  without ring positions is ignored, so it cannot reach the file and get it refused at the next
+  start.
+- `node.json` (the node's ID, generation and pinned zone and region) was renamed into place
+  without an fsync and is rewritten every 10 seconds, so a host crash could leave it empty and
+  the node unable to start. The file and the directory are now forced to disk unless
+  `--unsafe-no-fsync` is set.
 
 ## [0.2.0] - 2026-12-15
 

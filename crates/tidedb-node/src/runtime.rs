@@ -102,6 +102,7 @@ pub fn prepare(config: Config) -> anyhow::Result<Prepared> {
         &config.zone,
         &config.region,
         SystemClock.now_ms(),
+        !config.unsafe_no_fsync,
     )?;
     Ok(Prepared {
         config,

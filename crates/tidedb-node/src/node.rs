@@ -132,7 +132,7 @@ impl Node {
     pub(crate) fn update_identity(&self, f: impl FnOnce(&mut Identity)) {
         let mut id = self.identity.lock().unwrap();
         f(&mut id);
-        if let Err(e) = id.save(&self.data_dir) {
+        if let Err(e) = id.save(&self.data_dir, !self.config.unsafe_no_fsync) {
             tracing::warn!(error = %e, "cannot save node identity");
         }
     }

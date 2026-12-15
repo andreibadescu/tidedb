@@ -8,6 +8,7 @@
 //! zone or region would change the replica lists of many keys at once, with no data streamed
 //! to their new replicas.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -76,13 +77,15 @@ impl Identity {
         u32::from_be_bytes(self.node_id.as_bytes()[..4].try_into().unwrap())
     }
 
-    /// Loads the identity (bumping the generation) or creates a new one.
+    /// Loads the identity (bumping the generation) or creates a new one. `fsync` is passed to
+    /// [`Identity::save`].
     pub fn load_or_create(
         dir: &Path,
         cluster_name: &str,
         zone: &str,
         region: &str,
         now_ms: u64,
+        fsync: bool,
     ) -> Result<Loaded, IdentityError> {
         let path = dir.join(FILE);
         let io = |source| IdentityError::Io {
@@ -156,24 +159,38 @@ impl Identity {
             },
             Err(e) => return Err(io(e)),
         };
-        loaded.identity.save(dir)?;
+        loaded.identity.save(dir, fsync)?;
         Ok(loaded)
     }
 
-    /// Writes the identity atomically.
-    pub fn save(&self, dir: &Path) -> Result<(), IdentityError> {
+    /// Writes the identity atomically: a temporary file, then a rename. With `fsync` the file's
+    /// data is forced to disk before the rename and the directory after it, so a power loss or
+    /// OS crash leaves either the old file or the new one, never an empty `node.json` that would
+    /// stop the node from starting. It is written at start, every 10 seconds (the last-seen
+    /// time), when the node finishes joining or is decommissioned, and at shutdown: two syncs
+    /// every 10 seconds cost little.
+    pub fn save(&self, dir: &Path, fsync: bool) -> Result<(), IdentityError> {
         let path = dir.join(FILE);
         let tmp = dir.join("node.json.tmp");
         let io = |source| IdentityError::Io {
             path: path.clone(),
             source,
         };
-        std::fs::write(
-            &tmp,
-            serde_json::to_vec_pretty(self).expect("identity serializes"),
-        )
-        .map_err(io)?;
-        std::fs::rename(&tmp, &path).map_err(io)
+        {
+            let mut file = std::fs::File::create(&tmp).map_err(io)?;
+            file.write_all(&serde_json::to_vec_pretty(self).expect("identity serializes"))
+                .map_err(io)?;
+            if fsync {
+                file.sync_all().map_err(io)?;
+            }
+        }
+        std::fs::rename(&tmp, &path).map_err(io)?;
+        if fsync {
+            std::fs::File::open(dir)
+                .and_then(|d| d.sync_all())
+                .map_err(io)?;
+        }
+        Ok(())
     }
 }
 
@@ -184,20 +201,26 @@ mod tests {
     #[test]
     fn restart_keeps_identity_and_bumps_generation() {
         let dir = tempfile::tempdir().unwrap();
-        let first = Identity::load_or_create(dir.path(), "prod", "", "", 1_000).unwrap();
+        let first = Identity::load_or_create(dir.path(), "prod", "", "", 1_000, false).unwrap();
         assert_eq!(first.previous_last_seen_ms, None);
         assert_eq!(first.identity.generation, 1);
-        let second = Identity::load_or_create(dir.path(), "prod", "", "", 2_000).unwrap();
+        let second = Identity::load_or_create(dir.path(), "prod", "", "", 2_000, false).unwrap();
         assert_eq!(second.identity.node_id, first.identity.node_id);
         assert_eq!(second.identity.generation, 2);
         assert_eq!(second.previous_last_seen_ms, Some(1_000));
+        // The durable path (the default outside tests) writes the same file.
+        let third = Identity::load_or_create(dir.path(), "prod", "", "", 3_000, true).unwrap();
+        assert_eq!(third.identity.node_id, first.identity.node_id);
+        assert_eq!(third.identity.generation, 3);
+        assert_eq!(third.previous_last_seen_ms, Some(2_000));
+        assert!(!dir.path().join("node.json.tmp").exists());
     }
 
     #[test]
     fn wrong_cluster_names_both() {
         let dir = tempfile::tempdir().unwrap();
-        Identity::load_or_create(dir.path(), "prod", "", "", 1).unwrap();
-        let err = Identity::load_or_create(dir.path(), "staging", "", "", 2)
+        Identity::load_or_create(dir.path(), "prod", "", "", 1, false).unwrap();
+        let err = Identity::load_or_create(dir.path(), "staging", "", "", 2, false)
             .err()
             .unwrap()
             .to_string();
@@ -207,11 +230,11 @@ mod tests {
     #[test]
     fn zone_is_pinned_at_first_start() {
         let dir = tempfile::tempdir().unwrap();
-        let first = Identity::load_or_create(dir.path(), "prod", "a", "", 1).unwrap();
+        let first = Identity::load_or_create(dir.path(), "prod", "a", "", 1, false).unwrap();
         assert_eq!(first.identity.zone, "a");
-        let again = Identity::load_or_create(dir.path(), "prod", "a", "", 2).unwrap();
+        let again = Identity::load_or_create(dir.path(), "prod", "a", "", 2, false).unwrap();
         assert_eq!(again.identity.zone, "a");
-        let err = Identity::load_or_create(dir.path(), "prod", "b", "", 3)
+        let err = Identity::load_or_create(dir.path(), "prod", "b", "", 3, false)
             .err()
             .unwrap()
             .to_string();
@@ -220,7 +243,7 @@ mod tests {
             "{err}"
         );
         assert!(err.contains("decommission"), "{err}");
-        let err = Identity::load_or_create(dir.path(), "prod", "", "", 4)
+        let err = Identity::load_or_create(dir.path(), "prod", "", "", 4, false)
             .err()
             .unwrap()
             .to_string();
@@ -232,12 +255,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let old = r#"{"format_version":1,"node_id":"6f1c2a52-3b5e-4c8e-9d0a-1b2c3d4e5f60","cluster_name":"prod","generation":4,"last_seen_ms":10,"bootstrapped":true}"#;
         std::fs::write(dir.path().join(FILE), old).unwrap();
-        let err = Identity::load_or_create(dir.path(), "prod", "b", "", 20)
+        let err = Identity::load_or_create(dir.path(), "prod", "b", "", 20, false)
             .err()
             .unwrap()
             .to_string();
         assert!(err.contains("no zone") && err.contains("zone 'b'"), "{err}");
-        let loaded = Identity::load_or_create(dir.path(), "prod", "", "", 30).unwrap();
+        let loaded = Identity::load_or_create(dir.path(), "prod", "", "", 30, false).unwrap();
         assert_eq!(loaded.identity.zone, "");
         assert_eq!(loaded.identity.generation, 5);
     }
@@ -245,14 +268,14 @@ mod tests {
     #[test]
     fn region_is_pinned_at_first_start() {
         let dir = tempfile::tempdir().unwrap();
-        let first = Identity::load_or_create(dir.path(), "prod", "a", "eu", 1).unwrap();
+        let first = Identity::load_or_create(dir.path(), "prod", "a", "eu", 1, false).unwrap();
         assert_eq!(
             (first.identity.zone.as_str(), first.identity.region.as_str()),
             ("a", "eu")
         );
-        Identity::load_or_create(dir.path(), "prod", "a", "eu", 2).unwrap();
+        Identity::load_or_create(dir.path(), "prod", "a", "eu", 2, false).unwrap();
         for (other, named) in [("us", "region 'us'"), ("", "no region")] {
-            let err = Identity::load_or_create(dir.path(), "prod", "a", other, 3)
+            let err = Identity::load_or_create(dir.path(), "prod", "a", other, 3, false)
                 .err()
                 .unwrap()
                 .to_string();
@@ -263,7 +286,7 @@ mod tests {
         let old_dir = tempfile::tempdir().unwrap();
         let old = r#"{"format_version":1,"node_id":"6f1c2a52-3b5e-4c8e-9d0a-1b2c3d4e5f60","cluster_name":"prod","generation":4,"last_seen_ms":10,"bootstrapped":true,"zone":"a"}"#;
         std::fs::write(old_dir.path().join(FILE), old).unwrap();
-        let err = Identity::load_or_create(old_dir.path(), "prod", "a", "us", 20)
+        let err = Identity::load_or_create(old_dir.path(), "prod", "a", "us", 20, false)
             .err()
             .unwrap()
             .to_string();
@@ -271,7 +294,7 @@ mod tests {
             err.contains("no region") && err.contains("region 'us'"),
             "{err}"
         );
-        let loaded = Identity::load_or_create(old_dir.path(), "prod", "a", "", 30).unwrap();
+        let loaded = Identity::load_or_create(old_dir.path(), "prod", "a", "", 30, false).unwrap();
         assert_eq!(
             (loaded.identity.region.as_str(), loaded.identity.generation),
             ("", 5)
