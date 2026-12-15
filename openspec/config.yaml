@@ -8,7 +8,9 @@ context: |
   Target: Rust stable (1.100+), Cargo workspace, runs on macOS and Linux.
   The database and its packaging and operations (container image, docker compose, Helm chart
   tested on kind, CI/CD, Prometheus metrics, Grafana, alerts) are complete; see openspec/specs/.
-  Every change must stay verifiable locally (cargo, Docker, kind, helm) as well as in CI.
+  Every change must stay verifiable locally as well as in CI: development commands run in the
+  development container (scripts/dev, ./check, ./flow), and the compose stack and kind tests run
+  in the disposable test VM (scripts/vm-check), which holds the shared test-VM lock.
   Pin container images by digest and GitHub Actions by commit SHA.
   New dependencies, images and actions must be versions published at least 7 days ago; pin them.
 

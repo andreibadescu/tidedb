@@ -169,8 +169,8 @@ kubectl delete pvc -l app.kubernetes.io/instance=tidedb    # deletes all data
 ### End-to-end test on kind
 
 `scripts/k8s-e2e.sh` (`--keep` leaves the cluster running; CI uses `--reuse-cluster
---skip-build`) runs these steps. It needs a kind cluster, so it runs in CI, and locally only in a
-separate test VM:
+--skip-build`) runs these steps. It needs a kind cluster, so it runs in CI, and locally only in the
+disposable test VM (`scripts/vm-check k8s`, see the README's Development section):
 
 1. Create a kind cluster, then build the image and load it.
 2. Install the chart with the NetworkPolicy on, then run `helm test`.
@@ -365,5 +365,5 @@ architectures. The chart's default image tag is its `appVersion`.
 | `check` | `scripts/dev ./check` (and `scripts/dev --net ./check security` for the dependency-age rule) |
 | `helm` | `scripts/dev ./check style` runs `helm lint --strict deploy/helm/tidedb` |
 | `image` | `docker buildx build .` plus the Trivy command above |
-| `e2e` | `scripts/k8s-e2e.sh` (in the test VM, once it exists) |
+| `e2e` | `scripts/vm-check k8s` (runs `scripts/k8s-e2e.sh` in the disposable test VM) |
 | `chaos` | `scripts/dev cargo test -p tidedb-node --test chaos -- --ignored` |

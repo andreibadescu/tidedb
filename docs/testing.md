@@ -176,7 +176,8 @@ by `tidedb-node/tests/process.rs::configuration_reference_matches_the_binary`.
 
 These come from the `add-deployment-and-observability` change (archived). Some are verified by scripts
 rather than `cargo test`, because they need Docker or Kubernetes. Every script was run on
-2026-12-14 and is part of CI (see `docs/deployment.md`).
+2026-12-14; the kind test is part of CI (see `docs/deployment.md`), and locally the compose and
+kind checks run in the disposable test VM (`scripts/vm-check compose | k8s`).
 
 ### metrics
 

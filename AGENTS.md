@@ -33,8 +33,11 @@ scripts/dev ./flow NAME ready REVIEWED_SHA   # gate for a reviewed planned chang
 ```
 
 `scripts/check-compose.sh` and `scripts/k8s-e2e.sh` need several nodes and privileged
-containers; they run only in CI until the separate test VM exists. Gate commits on the exit code
-of a command, not on grepped output.
+containers, so they run only in the disposable test VM: `scripts/vm-check compose | k8s | all`
+takes the shared test-VM lock, creates the VM (4 CPUs, 6 GiB, no shares), runs them and deletes
+it. If the lock is taken, do other work and retry later; never remove another project's lock.
+Run `scripts/vm delete` after `--keep` or an interrupted run. Gate commits on the exit code of a
+command, not on grepped output.
 
 ## Rules
 

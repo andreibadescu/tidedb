@@ -90,7 +90,7 @@ On Kubernetes:
 ```bash
 helm install tidedb deploy/helm/tidedb      # pulls ghcr.io/andreibadescu/tidedb
 helm test tidedb
-scripts/k8s-e2e.sh                    # full end-to-end test on kind (runs in CI; see Development)
+scripts/vm-check k8s                  # full end-to-end test on kind, in a disposable test VM
 ```
 
 See [docs/deployment.md](docs/deployment.md) for the image, the chart, scaling, metrics, alert
@@ -235,8 +235,15 @@ scripts/dev ./flow NAME ready REVIEWED_SHA      # verify a reviewed OpenSpec cha
 ```
 
 The compose stack check (`scripts/check-compose.sh`) and the kind end-to-end test
-(`scripts/k8s-e2e.sh`) need several nodes and privileged containers, so they belong in a
-separate test VM; until it is added they run in CI only.
+(`scripts/k8s-e2e.sh`) need several nodes and privileged containers, so they run in a separate,
+disposable Colima VM (`tidedb-test`: 4 CPUs, 6 GiB, no folders shared from the workstation). It
+holds the machine-wide test-VM lock (`~/p/stack/.locks/test-vm`) while it exists:
+
+```bash
+scripts/vm-check compose                        # build the image, create the VM, run the compose check, delete the VM
+scripts/vm-check k8s                            # the same with the kind end-to-end test (`all` runs both)
+scripts/vm delete                               # clean up after --keep or an interrupted run
+```
 
 ## Roadmap
 
