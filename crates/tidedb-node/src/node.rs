@@ -48,6 +48,9 @@ pub struct Node {
     /// Cancelled when the node stops; background loops watch it.
     pub(crate) stop: CancellationToken,
     pub(crate) tasks: Mutex<JoinSet<()>>,
+    /// The decommission in progress, if any. Requests wait on it instead of running it, so it
+    /// finishes even if the client that started it disconnects.
+    pub(crate) decommission_run: Mutex<Option<crate::topology::DecommissionRun>>,
     /// Startup warnings an operator should see (also logged).
     pub warnings: Mutex<Vec<String>>,
 }
@@ -109,6 +112,7 @@ impl Node {
             identity: Mutex::new(parts.identity),
             stop: CancellationToken::new(),
             tasks: Mutex::new(JoinSet::new()),
+            decommission_run: Mutex::new(None),
             warnings: Mutex::new(Vec::new()),
         }))
     }

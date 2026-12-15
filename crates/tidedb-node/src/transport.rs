@@ -1,5 +1,6 @@
 //! Client side of the node-to-node API: postcard over HTTP with timeouts and pooled
-//! connections. Tests can cut a node off ("partition") by blocking addresses.
+//! connections. Tests can cut a node off ("partition") by blocking addresses, and slow its
+//! calls down.
 
 use std::collections::HashSet;
 use std::sync::RwLock;
@@ -23,6 +24,8 @@ pub struct Transport {
     /// `https` when calls use mutual TLS, else `http`.
     scheme: &'static str,
     blocked: RwLock<HashSet<String>>,
+    /// Added before every call (tests only; zero otherwise).
+    delay: RwLock<Duration>,
 }
 
 impl Default for Transport {
@@ -53,6 +56,7 @@ impl Transport {
             http,
             scheme,
             blocked: RwLock::new(HashSet::new()),
+            delay: RwLock::new(Duration::ZERO),
         }
     }
 
@@ -69,6 +73,10 @@ impl Transport {
                 addr.into(),
                 "blocked (simulated network partition)".into(),
             ));
+        }
+        let delay = *self.delay.read().unwrap();
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
         }
         let body = postcard::to_allocvec(req).expect("messages serialize");
         let send = self
@@ -106,6 +114,11 @@ impl Transport {
 
     pub fn unblock_all(&self) {
         self.blocked.write().unwrap().clear();
+    }
+
+    /// Simulates a slow network: every call waits `delay` before it is sent.
+    pub fn set_delay(&self, delay: Duration) {
+        *self.delay.write().unwrap() = delay;
     }
 }
 

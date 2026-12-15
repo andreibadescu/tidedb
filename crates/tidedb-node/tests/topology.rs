@@ -180,6 +180,95 @@ async fn decommission_hands_data_over_and_leaves() {
     c.shutdown().await;
 }
 
+/// Starts a decommission of node `i` with a request that runs in its own task, and waits until
+/// the node is `leaving`. Its calls to peers are slowed down so the hand-over takes a while.
+async fn start_slow_decommission(
+    c: &TestCluster,
+    i: usize,
+) -> tokio::task::JoinHandle<common::Resp> {
+    c.node(i).transport.set_delay(Duration::from_millis(15));
+    let client = c.client(i);
+    let request = tokio::spawn(async move { client.post("/v1/admin/decommission").await });
+    let node = c.node(i);
+    assert!(
+        eventually(DEADLINE, || async {
+            node.membership.me().status.as_str() == "leaving"
+        })
+        .await,
+        "node {i} starts leaving"
+    );
+    request
+}
+
+async fn assert_left_and_keys_readable(c: &mut TestCluster, leaving: usize, keys: &[String]) {
+    let shared = c.nodes[leaving].as_ref().unwrap().shared().clone();
+    assert!(
+        eventually(DEADLINE, || async {
+            (0..c.nodes.len())
+                .filter(|&o| o != leaving)
+                .all(|o| c.status_seen_by(o, leaving).as_deref() == Some("left"))
+        })
+        .await,
+        "every node sees node {leaving} as left"
+    );
+    assert!(
+        eventually(DEADLINE, || async { shared.exit.is_cancelled() }).await,
+        "the node asks its process to exit"
+    );
+    c.stop(leaving).await;
+    for k in keys {
+        assert_eq!(
+            c.client(0).get(k, Some("all")).await.body,
+            k.as_bytes(),
+            "{k}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_decommission_finishes_when_its_client_disconnects() {
+    let mut c = TestCluster::start(4).await;
+    let keys: Vec<String> = (0..400).map(|i| format!("key-{i}")).collect();
+    write_keys(&c, &keys, "all").await;
+    let leaving = 3;
+    let request = start_slow_decommission(&c, leaving).await;
+    // The client goes away mid-way: its task is dropped, which closes the connection.
+    request.abort();
+    assert!(matches!(request.await, Err(e) if e.is_cancelled()));
+    assert_eq!(
+        c.node(leaving).membership.me().status.as_str(),
+        "leaving",
+        "the client disconnected while the data was still being handed over"
+    );
+    assert_left_and_keys_readable(&mut c, leaving, &keys).await;
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_repeated_decommission_request_waits_for_the_running_one() {
+    let mut c = TestCluster::start(4).await;
+    let keys: Vec<String> = (0..200).map(|i| format!("key-{i}")).collect();
+    write_keys(&c, &keys, "all").await;
+    let leaving = 3;
+    let first = start_slow_decommission(&c, leaving).await;
+    let second = c.client(leaving).post("/v1/admin/decommission").await;
+    let first = first.await.unwrap();
+    assert_eq!(
+        (first.status, second.status),
+        (202, 202),
+        "{}",
+        second.text()
+    );
+    assert_eq!(second.json()["status"], "completed", "{}", second.text());
+    assert_eq!(
+        first.json(),
+        second.json(),
+        "both requests report the same decommission"
+    );
+    assert_left_and_keys_readable(&mut c, leaving, &keys).await;
+    c.shutdown().await;
+}
+
 #[tokio::test]
 async fn the_last_node_cannot_be_decommissioned() {
     let c = TestCluster::start(1).await;

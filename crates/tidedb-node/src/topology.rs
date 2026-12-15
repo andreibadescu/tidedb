@@ -6,13 +6,18 @@
 //!   this step a quorum read could hit the empty new node and one stale replica and miss an
 //!   acknowledged write.
 //! * **Decommission.** The node becomes `leaving`, so writes also go to the nodes that will
-//!   take over its ranges. It pushes its data to them, becomes `left`, and exits.
+//!   take over its ranges. It pushes its data to them, becomes `left`, and exits. It runs as a
+//!   background task of the node: the request only waits for it, so a client that disconnects
+//!   (an operator that restarts, a dropped `kubectl exec`) cannot stop it halfway, and a second
+//!   request while it runs gets the same result.
 //! * **Remove.** For a node that died for good: another node marks it `left` on its behalf,
 //!   and the nodes that take over its ranges pull them from the remaining replicas.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::FutureExt;
+use futures::future::{BoxFuture, Shared};
 use tidedb_types::api::OperationResponse;
 use uuid::Uuid;
 
@@ -21,6 +26,10 @@ use crate::membership::Status;
 use crate::node::Node;
 use crate::protocol::{GOSSIP, GossipMsg, GossipReply};
 use crate::ring::Ring;
+
+/// A decommission in progress; every request for it awaits a clone.
+pub(crate) type DecommissionRun =
+    Shared<BoxFuture<'static, Result<OperationResponse, RequestError>>>;
 
 impl Node {
     /// Pushes this node's view to every live peer right away (instead of waiting for gossip
@@ -71,8 +80,42 @@ impl Node {
     }
 
     /// Hands this node's data to the nodes that take over its ranges, then leaves the cluster
-    /// and asks the process to exit.
+    /// and asks the process to exit. The work runs as a background task of the node; this waits
+    /// for it, joining the one already running if there is one. Dropping the returned future
+    /// (a client that disconnects) does not stop it.
     pub async fn decommission(self: &Arc<Self>) -> Result<OperationResponse, RequestError> {
+        let run = {
+            let mut slot = self.decommission_run.lock().unwrap();
+            match slot.as_ref() {
+                Some(run) => run.clone(),
+                None => {
+                    let (done, result) = tokio::sync::oneshot::channel();
+                    let node = self.clone();
+                    // A background loop of the node: it stops when the node stops or crashes,
+                    // not when a request goes away.
+                    self.spawn_loop("decommission", |_| async move {
+                        let outcome = node.run_decommission().await;
+                        *node.decommission_run.lock().unwrap() = None;
+                        let _ = done.send(outcome);
+                    });
+                    let run = async move {
+                        result.await.unwrap_or_else(|_| {
+                            Err(RequestError::Unavailable(
+                                "the node stopped before the decommission finished".into(),
+                            ))
+                        })
+                    }
+                    .boxed()
+                    .shared();
+                    *slot = Some(run.clone());
+                    run
+                }
+            }
+        };
+        run.await
+    }
+
+    async fn run_decommission(self: &Arc<Self>) -> Result<OperationResponse, RequestError> {
         let me = self.membership.me();
         if me.status != Status::Up {
             return Err(RequestError::Invalid(format!(
