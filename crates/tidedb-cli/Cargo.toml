@@ -15,6 +15,7 @@ tidedb-types.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 hdrhistogram.workspace = true
+rcgen.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 serde.workspace = true

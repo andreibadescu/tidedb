@@ -3,8 +3,10 @@
 //! Exit codes: 0 success, 1 error (including an unreachable node), 2 key not found.
 
 mod bench;
+mod certs;
 
 use std::io::{IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -37,6 +39,10 @@ struct Cli {
         default_value_t = 10_000
     )]
     timeout_ms: u64,
+
+    /// CA certificate(s), PEM, to trust for https:// nodes in addition to the system's.
+    #[arg(long, global = true, env = "TIDEDB_CA_CERT")]
+    ca_cert: Option<PathBuf>,
 
     #[command(subcommand)]
     command: Command,
@@ -77,6 +83,9 @@ enum Command {
     Health,
     /// Run a load test and report throughput and latency percentiles.
     Bench(bench::BenchArgs),
+    /// Create a CA and node certificates for TLS (no node needed).
+    #[command(subcommand)]
+    Certs(certs::CertsCommand),
 }
 
 #[derive(Subcommand)]
@@ -130,21 +139,36 @@ pub fn base_url(node: &str) -> String {
 
 /// An HTTP client builder for the given base URLs. A client that only talks plain HTTP gets a
 /// TLS configuration that trusts nothing, so it never loads the system's certificates (the
-/// container image has none); HTTPS verifies servers against the system's certificates.
-pub fn http_builder(bases: &[String]) -> reqwest::ClientBuilder {
+/// container image has none). HTTPS verifies servers against the system's certificates plus
+/// the CA certificates in `ca_cert`.
+pub fn http_builder(
+    bases: &[String],
+    ca_cert: Option<&Path>,
+) -> anyhow::Result<reqwest::ClientBuilder> {
     // reqwest is built without a default TLS provider; use ring, like the server. rustls marks
     // ring deprecated for its lack of post-quantum key exchange (see the add-tls design).
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let builder = reqwest::Client::builder();
-    if bases.iter().any(|b| b.starts_with("https://")) {
-        builder
-    } else {
+    if !bases.iter().any(|b| b.starts_with("https://")) {
         let plain = rustls::ClientConfig::builder()
             .with_root_certificates(rustls::RootCertStore::empty())
             .with_no_client_auth();
-        builder.tls_backend_preconfigured(plain)
+        return Ok(builder.tls_backend_preconfigured(plain));
     }
+    let Some(path) = ca_cert else {
+        return Ok(builder);
+    };
+    let pem =
+        std::fs::read(path).with_context(|| format!("cannot read --ca-cert {}", path.display()))?;
+    let certs = reqwest::Certificate::from_pem_bundle(&pem)
+        .with_context(|| format!("cannot parse --ca-cert {}", path.display()))?;
+    anyhow::ensure!(
+        !certs.is_empty(),
+        "--ca-cert {} contains no PEM certificate",
+        path.display()
+    );
+    Ok(builder.tls_certs_merge(certs))
 }
 
 /// Percent-encodes a key for use as one URL path segment.
@@ -219,7 +243,16 @@ fn api_error(status: u16, body: &[u8]) -> anyhow::Error {
 async fn run(cli: Cli) -> anyhow::Result<Outcome> {
     let timeout = Duration::from_millis(cli.timeout_ms);
     let base = base_url(&cli.node);
-    let http = http_builder(std::slice::from_ref(&base))
+    let ca_cert = cli.ca_cert.as_deref();
+    let command = match cli.command {
+        Command::Certs(cmd) => return certs::run(cmd).map(|()| Outcome::Ok),
+        Command::Bench(args) => {
+            bench::run(args, &cli.node, ca_cert, timeout).await?;
+            return Ok(Outcome::Ok);
+        }
+        other => other,
+    };
+    let http = http_builder(std::slice::from_ref(&base), ca_cert)?
         .timeout(timeout)
         .connect_timeout(Duration::from_secs(3))
         .build()?;
@@ -227,7 +260,7 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
         http,
         base: base.clone(),
     };
-    match cli.command {
+    match command {
         Command::Put { key, value, level } => {
             let value = if value == "-" {
                 let mut buf = Vec::new();
@@ -302,10 +335,7 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
                 Err(anyhow!("node at {base} is not ready (HTTP {status})"))
             }
         }
-        Command::Bench(args) => {
-            bench::run(args, &cli.node, timeout).await?;
-            Ok(Outcome::Ok)
-        }
+        Command::Bench(_) | Command::Certs(_) => unreachable!("handled above"),
     }
 }
 

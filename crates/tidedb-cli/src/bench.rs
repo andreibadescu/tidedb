@@ -2,6 +2,7 @@
 //! at a time until `ops` requests have been sent, spread over the given nodes. Latency is
 //! recorded in an HDR histogram for accurate percentiles.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -45,7 +46,12 @@ struct Counts {
     first_error: Option<String>,
 }
 
-pub async fn run(args: BenchArgs, default_node: &str, timeout: Duration) -> anyhow::Result<()> {
+pub async fn run(
+    args: BenchArgs,
+    default_node: &str,
+    ca_cert: Option<&Path>,
+    timeout: Duration,
+) -> anyhow::Result<()> {
     anyhow::ensure!(
         (0.0..=1.0).contains(&args.write_ratio),
         "--write-ratio must be between 0.0 and 1.0"
@@ -60,7 +66,7 @@ pub async fn run(args: BenchArgs, default_node: &str, timeout: Duration) -> anyh
         args.nodes.iter().map(|n| base_url(n)).collect()
     };
     let keys = args.keys.unwrap_or(args.ops).max(1);
-    let http = http_builder(&nodes)
+    let http = http_builder(&nodes, ca_cert)?
         .timeout(timeout)
         .pool_max_idle_per_host(args.concurrency)
         .tcp_nodelay(true)

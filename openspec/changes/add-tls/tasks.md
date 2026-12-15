@@ -8,7 +8,7 @@
 
 ## 2. CLI
 
-- [ ] 2.1 Add `--ca-cert` and `https://` support, and `tidedb certs ca|node`; verify with CLI process tests
+- [x] 2.1 Add `--ca-cert` and `https://` support, and `tidedb certs ca|node`; verify with CLI process tests
 
 ## 3. Image and chart
 

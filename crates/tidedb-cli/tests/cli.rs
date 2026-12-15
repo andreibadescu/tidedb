@@ -1,9 +1,11 @@
 //! Runs the real `tidedb` binary against in-process TideDB nodes.
 
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use tidedb_node::config::WalSync;
+use tidedb_node::config::{TlsMode, WalSync};
 use tidedb_node::{Config, RunningNode, StartOptions};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
@@ -17,6 +19,11 @@ struct Cluster {
 
 impl Cluster {
     async fn start(n: usize) -> Self {
+        Self::start_with(n, |_, _| {}).await
+    }
+
+    /// Starts `n` nodes; `tweak(i, config)` can change each node's configuration.
+    async fn start_with(n: usize, tweak: impl Fn(usize, &mut Config)) -> Self {
         let mut nodes: Vec<RunningNode> = Vec::new();
         let mut dirs = Vec::new();
         for _ in 0..n {
@@ -35,6 +42,7 @@ impl Cluster {
             if let Some(first) = nodes.first() {
                 c.seeds = vec![first.advertise.clone()];
             }
+            tweak(nodes.len(), &mut c);
             let mut node = RunningNode::start(c, StartOptions::default())
                 .await
                 .unwrap();
@@ -83,7 +91,8 @@ async fn tidedb(node: &str, args: &[&str], stdin: Option<&[u8]>) -> Out {
     cmd.arg("--node")
         .arg(node)
         .args(args)
-        .env_remove("TIDEDB_NODE");
+        .env_remove("TIDEDB_NODE")
+        .env_remove("TIDEDB_CA_CERT");
     cmd.stdin(if stdin.is_some() {
         Stdio::piped()
     } else {
@@ -290,4 +299,123 @@ async fn health_reports_ready_or_fails() {
         .port();
     let out = tidedb(&format!("127.0.0.1:{port}"), &["health"], None).await;
     assert_eq!(out.code, 1);
+}
+
+/// Runs `tidedb certs ...` (no node involved) and returns its output.
+async fn certs(args: &[&str]) -> Out {
+    let mut all = vec!["certs"];
+    all.extend_from_slice(args);
+    tidedb("127.0.0.1:1", &all, None).await
+}
+
+/// Creates a CA and one certificate per name in `dir` with `tidedb certs`, for 127.0.0.1.
+async fn create_certs(dir: &Path, names: &[&str]) {
+    let d = dir.to_str().unwrap();
+    let out = certs(&["ca", "--out", d]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    for name in names {
+        let out = certs(&[
+            "node",
+            "--ca",
+            d,
+            "--out",
+            d,
+            "--name",
+            name,
+            "--host",
+            "127.0.0.1",
+        ])
+        .await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+    }
+}
+
+fn use_certs(c: &mut Config, mode: TlsMode, dir: &Path, name: &str) {
+    c.tls = mode;
+    c.tls_cert = Some(dir.join(format!("{name}.crt")));
+    c.tls_key = Some(dir.join(format!("{name}.key")));
+    c.tls_ca = Some(dir.join("ca.crt"));
+}
+
+#[tokio::test]
+async fn https_node_with_a_private_ca() {
+    let dir = tempfile::tempdir().unwrap();
+    create_certs(dir.path(), &["n0"]).await;
+    let c = Cluster::start_with(1, |_, cfg| {
+        use_certs(cfg, TlsMode::Client, dir.path(), "n0")
+    })
+    .await;
+    let node = format!("https://{}", c.nodes[0].client_addr);
+    let ca = dir.path().join("ca.crt");
+    let ca = ca.to_str().unwrap();
+    let out = tidedb(&node, &["--ca-cert", ca, "put", "k", "v"], None).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let out = tidedb(&node, &["--ca-cert", ca, "get", "k"], None).await;
+    assert_eq!((out.code, out.stdout.as_str()), (0, "v"), "{}", out.stderr);
+    let out = tidedb(&node, &["get", "k"], None).await;
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    assert!(
+        out.stderr.to_lowercase().contains("certificate"),
+        "{}",
+        out.stderr
+    );
+    // A plain address still means HTTP, which the TLS port refuses.
+    let plain = c.nodes[0].client_addr.to_string();
+    assert_eq!(
+        tidedb(&plain, &["--ca-cert", ca, "get", "k"], None)
+            .await
+            .code,
+        1
+    );
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn certificates_from_tidedb_certs_form_a_tls_cluster() {
+    let dir = tempfile::tempdir().unwrap();
+    create_certs(dir.path(), &["n0", "n1", "n2"]).await;
+    for key in ["ca.key", "n0.key", "n1.key", "n2.key"] {
+        let mode = std::fs::metadata(dir.path().join(key))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "{key}");
+    }
+    let d = dir.path().to_str().unwrap();
+    let again = certs(&["ca", "--out", d]).await;
+    assert_eq!(again.code, 1);
+    assert!(again.stderr.contains("already exists"), "{}", again.stderr);
+    let again = certs(&[
+        "node",
+        "--ca",
+        d,
+        "--out",
+        d,
+        "--name",
+        "n0",
+        "--host",
+        "127.0.0.1",
+    ])
+    .await;
+    assert_eq!(again.code, 1);
+    assert!(again.stderr.contains("already exists"), "{}", again.stderr);
+
+    let c = Cluster::start_with(3, |i, cfg| {
+        use_certs(cfg, TlsMode::All, dir.path(), &format!("n{i}"))
+    })
+    .await;
+    let ca = dir.path().join("ca.crt");
+    let ca = ca.to_str().unwrap();
+    let node = |i: usize| format!("https://{}", c.nodes[i].client_addr);
+    let out = tidedb(
+        &node(0),
+        &["--ca-cert", ca, "put", "-c", "all", "k", "v"],
+        None,
+    )
+    .await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let out = tidedb(&node(2), &["--ca-cert", ca, "cluster", "status"], None).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.stdout.matches(" up ").count(), 3, "{}", out.stdout);
+    c.shutdown().await;
 }
