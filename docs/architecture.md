@@ -378,7 +378,10 @@ would know only itself and, for the seconds until a peer gossips to it, coordina
 with a ring of one node, where a `quorum` write is acknowledged by that node alone. With the
 file it starts with the ring it had, writes to the real replicas, and its first gossip round
 reaches the other members. What it loads is treated like any gossip: newer states replace it,
-and members that send no heartbeat are marked down after the failure timeout.
+and members that send no heartbeat are marked down after the failure timeout. The file is
+written to a temporary file that is forced to disk and then renamed (like the storage engine's
+manifest), so a power loss leaves the old list or the new one; a file that cannot be parsed, or
+that lists a member twice or a member without tokens, is logged and ignored.
 
 ### Gossip: spreading news like a rumour
 

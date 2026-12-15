@@ -181,7 +181,7 @@ impl Node {
         if *saved == fingerprint {
             return;
         }
-        match crate::known_members::save(&self.data_dir, &members) {
+        match crate::known_members::save(&self.data_dir, &members, !self.config.unsafe_no_fsync) {
             Ok(()) => *saved = fingerprint,
             Err(e) => tracing::warn!(error = %e, "cannot save the known members"),
         }

@@ -7,6 +7,8 @@
 //! state: newer information replaces it, and members that send no heartbeat are marked down
 //! after the failure timeout.
 
+use std::collections::HashSet;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -34,7 +36,9 @@ pub fn path(dir: &Path) -> PathBuf {
     dir.join(FILE)
 }
 
-/// The stored members; none if the file does not exist. The error names the file.
+/// The stored members; none if the file does not exist. The error names the file, and a file
+/// that parses but cannot be what this node wrote (a member listed twice, a member without
+/// tokens) is an error too, so a damaged file is ignored rather than merged.
 pub fn load(dir: &Path) -> Result<Vec<MemberState>, String> {
     let path = path(dir);
     let data = match std::fs::read(&path) {
@@ -44,6 +48,19 @@ pub fn load(dir: &Path) -> Result<Vec<MemberState>, String> {
     };
     let stored: Stored = serde_json::from_slice(&data)
         .map_err(|e| format!("cannot parse {}: {e}", path.display()))?;
+    let mut seen = HashSet::new();
+    for m in &stored.members {
+        let id = m.state.id;
+        if !seen.insert(id) {
+            return Err(format!("{} lists member {id} twice", path.display()));
+        }
+        if m.state.tokens.is_empty() {
+            return Err(format!(
+                "{} lists member {id} without tokens",
+                path.display()
+            ));
+        }
+    }
     Ok(stored
         .members
         .into_iter()
@@ -54,8 +71,11 @@ pub fn load(dir: &Path) -> Result<Vec<MemberState>, String> {
         .collect())
 }
 
-/// Writes the members atomically (a temporary file, then a rename).
-pub fn save(dir: &Path, members: &[MemberState]) -> std::io::Result<()> {
+/// Writes the members atomically: a temporary file, then a rename. With `fsync` the file's
+/// data is forced to disk before the rename and the directory after it, so a power loss or OS
+/// crash leaves either the old file or the new one. Writes happen only when the members
+/// change, so the cost is small.
+pub fn save(dir: &Path, members: &[MemberState], fsync: bool) -> std::io::Result<()> {
     let stored = Stored {
         members: members
             .iter()
@@ -66,11 +86,18 @@ pub fn save(dir: &Path, members: &[MemberState]) -> std::io::Result<()> {
             .collect(),
     };
     let tmp = dir.join("members.json.tmp");
-    std::fs::write(
-        &tmp,
-        serde_json::to_vec_pretty(&stored).expect("members serialize"),
-    )?;
-    std::fs::rename(&tmp, path(dir))
+    {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(&serde_json::to_vec_pretty(&stored).expect("members serialize"))?;
+        if fsync {
+            file.sync_all()?;
+        }
+    }
+    std::fs::rename(&tmp, path(dir))?;
+    if fsync {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// What must change for the file to be written again: heartbeats change only the version, so
@@ -118,9 +145,34 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(load(dir.path()).unwrap(), Vec::new(), "no file: no members");
         let members = vec![member(1, "a"), member(2, "")];
-        save(dir.path(), &members).unwrap();
+        save(dir.path(), &members, false).unwrap();
         assert_eq!(load(dir.path()).unwrap(), members);
         assert!(!dir.path().join("members.json.tmp").exists());
+        // The durable path (the default outside tests) writes the same file.
+        let more = vec![member(1, "a"), member(2, ""), member(3, "b")];
+        save(dir.path(), &more, true).unwrap();
+        assert_eq!(load(dir.path()).unwrap(), more);
+        assert!(!dir.path().join("members.json.tmp").exists());
+    }
+
+    #[test]
+    fn a_member_listed_twice_or_without_tokens_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        save(dir.path(), &[member(1, "a"), member(1, "b")], false).unwrap();
+        let err = load(dir.path()).unwrap_err();
+        assert!(
+            err.contains("members.json") && err.contains("twice"),
+            "{err}"
+        );
+
+        let mut no_tokens = member(2, "");
+        no_tokens.tokens.clear();
+        save(dir.path(), &[member(1, "a"), no_tokens], false).unwrap();
+        let err = load(dir.path()).unwrap_err();
+        assert!(
+            err.contains("members.json") && err.contains("without tokens"),
+            "{err}"
+        );
     }
 
     #[test]

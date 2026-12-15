@@ -76,6 +76,7 @@ temporarily broken on purpose (a "mutation") to confirm the test fails, then res
 | Zones reach every node | gossip messages send empty zones | `zones_reach_every_node`, `losing_a_zone_keeps_every_key_readable` and `adding_a_zone_to_a_running_cluster` fail (nodes other than the seed place keys without the zones) |
 | A zone, once known, is kept | a newer state without a zone replaces the known one | `known_zones_are_kept_and_rebuild_the_ring` fails |
 | A restarted seed writes to its real replicas | the stored members not loaded at start | `restarted_seed_keeps_its_view` fails (the restarted seed's ring has 1 node instead of 3) |
+| A damaged member file is not merged | `load` skips the duplicate-member check, or (separately) the empty-tokens check | `a_member_listed_twice_or_without_tokens_is_refused` fails at the matching assertion |
 | Messages from 0.2 nodes are read | the added field passes decoding errors on instead of reading "no zones" | `messages_from_0_2_nodes_read_without_zones` fails |
 | A storage page always makes progress | the byte limit of 0 not raised to 1 | `zero_limits_still_make_progress` fails (an empty page with "more follows") |
 | A replica answer cut short hides no key | the coordinator's merge ignores "more follows" | `merge_stops_at_a_short_answer`, `short_replica_answer_hides_no_key` (11 of the 20 live large keys missing), `scan_visits_every_key_once` (818 of 900 keys) and `scan_resumes_after_a_node_joins` (583 of 600) fail |
@@ -560,4 +561,4 @@ These come from the `remember-members-across-restarts` change.
 | Three nodes form a cluster (unchanged) | `tidedb-node/tests/membership.rs::three_nodes_form_a_cluster` |
 | Seed temporarily unavailable (unchanged) | `tidedb-node/tests/membership.rs::a_node_waits_for_an_unavailable_seed` |
 | Restarted seed keeps its view | `tidedb-node/tests/membership.rs::restarted_seed_keeps_its_view`; `tidedb-node/src/known_members.rs::members_round_trip_with_their_zones`, `::heartbeats_do_not_change_the_fingerprint` |
-| Unreadable member file | `tidedb-node/tests/membership.rs::a_damaged_member_file_is_ignored`; `tidedb-node/src/known_members.rs::a_damaged_file_is_named_in_the_error` |
+| Unreadable member file | `tidedb-node/tests/membership.rs::a_damaged_member_file_is_ignored`; `tidedb-node/src/known_members.rs::a_damaged_file_is_named_in_the_error`, `::a_member_listed_twice_or_without_tokens_is_refused` |
