@@ -4,8 +4,8 @@
 #   docker run -e TIDEDB_ADVERTISE=<host>:7071 -p 7070:7070 -v tidedb-data:/var/lib/tidedb tidedb
 #
 # Two stages: the first compiles the release binaries with the pinned toolchain and locked
-# dependencies; the second contains only the binaries on a slim Debian base, running as a
-# non-root user. Base images are pinned by digest (both were at least 7 days old when chosen).
+# dependencies; the second contains only the binaries (the node, the CLI and the Kubernetes
+# operator) on a slim Debian base, running as a non-root user. Base images are pinned by digest (both were at least 7 days old when chosen).
 
 ARG RUST_IMAGE=rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67
 ARG RUNTIME_IMAGE=debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
@@ -52,9 +52,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
       export "CARGO_TARGET_$(echo "$target" | tr 'a-z-' 'A-Z_')_LINKER=${target%%-unknown-linux-gnu}-linux-gnu-gcc"; \
       export "CC_$(echo "$target" | tr - _)=${target%%-unknown-linux-gnu}-linux-gnu-gcc"; \
     fi; \
-    cargo build --release --locked --target "$target" -p tidedb-node -p tidedb-cli; \
+    cargo build --release --locked --target "$target" -p tidedb-node -p tidedb-cli -p tidedb-operator; \
     mkdir /out; \
-    cp "target/$target/release/tidedb-server" "target/$target/release/tidedb" /out/
+    cp "target/$target/release/tidedb-server" "target/$target/release/tidedb" \
+       "target/$target/release/tidedb-operator" /out/
 
 FROM ${RUNTIME_IMAGE}
 ARG VERSION=0.1.1

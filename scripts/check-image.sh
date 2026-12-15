@@ -8,6 +8,7 @@
 # 3. `docker stop` exits 0, and data survives into a new container on the same volume
 # 4. is smaller than 150 MB unpacked
 # 5. becomes healthy with TLS on the client API (certificates from `tidedb certs` in the image)
+# 6. contains the three binaries and no Rust toolchain; the operator prints the chart's CRD
 set -euo pipefail
 IMAGE=${1:-tidedb:local}
 NAME=tidedb-check-$$
@@ -72,4 +73,12 @@ done
 [[ $(docker inspect -f '{{.State.Health.Status}}' "$NAME-tls") == healthy ]] || fail "TLS container did not become healthy"
 docker exec "$NAME-tls" tidedb --node 127.0.0.1:7070 health >/dev/null 2>&1 && fail "plain HTTP was answered on the TLS port"
 echo "    ok: healthy over HTTPS, plain HTTP refused"
+
+echo "==> 6. binaries, and the operator's CRD"
+bins=$(docker run --rm --entrypoint sh "$IMAGE" -c 'ls /usr/local/bin; for t in cargo rustc; do command -v "$t" || true; done')
+[[ $bins == $'tidedb\ntidedb-operator\ntidedb-server' ]] || fail "unexpected binaries or toolchain: $bins"
+docker run --rm --read-only --entrypoint tidedb-operator "$IMAGE" crd |
+  diff -u "$(dirname "$0")/../deploy/helm/tidedb/crds/tidedbclusters.yaml" - >&2 ||
+  fail "tidedb-operator crd differs from the chart's CRD"
+echo "    ok: $(tr '\n' ' ' <<<"$bins")and no toolchain; tidedb-operator crd matches the chart"
 echo "all image checks passed"
