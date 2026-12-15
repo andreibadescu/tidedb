@@ -16,6 +16,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 CLUSTER=${KIND_CLUSTER:-tidedb-e2e}
+# The same digest-pinned node image as CI (KIND_NODE_IMAGE in .github/workflows/ci.yml).
+NODE_IMAGE=${KIND_NODE_IMAGE:-kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5}
 NS=tidedb-e2e
 RELEASE=tidedb
 IMAGE=tidedb:e2e
@@ -53,7 +55,7 @@ scrape_all() { # sum of a metric over all ready pods
 
 if ! $REUSE; then
   step "kind cluster $CLUSTER"
-  kind get clusters 2>/dev/null | grep -qx "$CLUSTER" || kind create cluster --name "$CLUSTER" --wait 180s
+  kind get clusters 2>/dev/null | grep -qx "$CLUSTER" || kind create cluster --name "$CLUSTER" --image "$NODE_IMAGE" --wait 180s
   kubectl config use-context "kind-$CLUSTER" >/dev/null
 fi
 if $BUILD; then

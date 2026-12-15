@@ -1,0 +1,56 @@
+#!/bin/sh
+# Run the multi-node checks in the disposable test VM: scripts/vm-check compose | k8s | all [--keep]
+#   compose  scripts/check-compose.sh: 3 nodes, Prometheus and Grafana, failure demo, alert
+#   k8s      scripts/k8s-e2e.sh: the Helm chart on kind (failures, rolling restart, scaling)
+# Builds tidedb:e2e in the default Colima VM, creates the test VM under the test-VM lock, loads
+# the image and the tracked files, runs the checks there, then deletes the VM and releases the
+# lock, whether the checks pass or fail. --keep leaves the VM (and the lock) for debugging;
+# clean up later with scripts/vm delete.
+set -eu
+root=$(cd -P "$(dirname "$0")/.." && pwd -P)
+cd "$root"
+what=${1-}
+keep=${2-}
+case "$what:$keep" in
+    compose: | k8s: | all: | compose:--keep | k8s:--keep | all:--keep) ;;
+    *) echo 'Usage: scripts/vm-check compose | k8s | all [--keep]' >&2; exit 2 ;;
+esac
+image=tidedb:e2e
+
+scripts/disk-check 10
+echo "==> build $image in the default VM" >&2
+log=$(mktemp "${TMPDIR:-/tmp}/tidedb-build.XXXXXX")
+if ! docker buildx build --load -t "$image" . >"$log" 2>&1; then
+    tail -30 "$log" >&2
+    rm -f "$log"
+    exit 1
+fi
+rm -f "$log"
+
+cleanup() {
+    status=$?
+    trap - EXIT
+    if [ "$keep" != --keep ]; then
+        scripts/vm delete >&2 || status=1
+    fi
+    docker rmi "$image" >/dev/null 2>&1 || echo "Could not remove $image from the default VM." >&2
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+echo "==> test VM" >&2
+scripts/vm up
+scripts/vm load "$image"
+scripts/vm sync
+if [ "$what" = compose ] || [ "$what" = all ]; then
+    echo "==> compose check in the test VM" >&2
+    # shellcheck disable=SC2016 # Expands inside the VM.
+    scripts/vm ssh sh -c 'cd "$HOME/tidedb" && TIDEDB_IMAGE=tidedb:e2e scripts/check-compose.sh' </dev/null
+fi
+if [ "$what" = k8s ] || [ "$what" = all ]; then
+    echo "==> kind end-to-end test in the test VM" >&2
+    # shellcheck disable=SC2016 # Expands inside the VM.
+    scripts/vm ssh sh -c 'cd "$HOME/tidedb" && scripts/k8s-e2e.sh --skip-build' </dev/null
+fi
+echo "==> all requested checks passed in the test VM" >&2

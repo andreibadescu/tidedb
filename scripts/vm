@@ -1,0 +1,158 @@
+#!/bin/sh
+# The disposable test VM for multi-node and privileged checks (the compose stack, kind):
+#   scripts/vm up | down | delete | ssh [COMMAND...] | sync | load IMAGE
+# It holds the machine-wide test-VM lock while it exists (see ~/p/stack/AGENTS.md), has no
+# folders shared from the workstation, no port forwarding, no SSH config entry, and never
+# becomes the active Docker context. Files and images go in over `colima ssh` stdin, checked.
+set -eu
+root=$(cd -P "$(dirname "$0")/.." && pwd -P)
+profile=tidedb-test
+lock=${TIDEDB_TEST_VM_LOCK:-$HOME/p/stack/.locks/test-vm}
+kind_version=v0.33.0
+kubectl_version=v1.37.0
+helm_version=v4.3.2
+
+in_vm() { colima ssh -p "$profile" -- "$@"; }
+exists() { colima list --json 2>/dev/null | grep -q "\"name\":\"$profile\""; }
+owner() { cat "$lock/owner" 2>/dev/null || echo unknown; }
+ours() { case $(owner) in "tidedb "*) return 0 ;; *) return 1 ;; esac; }
+
+take_lock() {
+    mkdir -p "$(dirname "$lock")"
+    if mkdir "$lock" 2>/dev/null; then
+        echo "tidedb $(date -u +%FT%TZ)" > "$lock/owner"
+        return 0
+    fi
+    if ours; then return 0; fi
+    echo "The test-VM lock is held by: $(owner). Retry when it is released." >&2
+    exit 1
+}
+
+release_lock() {
+    if [ -d "$lock" ] && ours; then rm -rf "$lock"; fi
+}
+
+check_isolation() {
+    # </dev/null keeps the caller's stdin for the command that follows.
+    shares=$(in_vm sh -c 'findmnt -rn -o FSTYPE,SOURCE,TARGET -t virtiofs,9p,fuse.sshfs,sshfs || true
+[ ! -e /Users ] || echo "/Users exists"' </dev/null)
+    if [ -n "$shares" ]; then
+        printf 'The test VM has folders shared from the workstation; refusing to use it:\n%s\n' "$shares" >&2
+        exit 1
+    fi
+    if [ "$(docker context show)" = "colima-$profile" ]; then
+        echo "The test VM became the active Docker context; run: docker context use colima" >&2
+        exit 1
+    fi
+}
+
+provision() {
+    # shellcheck disable=SC2016 # The script expands inside the VM.
+    in_vm sudo sh -euc '
+arch=$(dpkg --print-architecture)
+case $arch in
+    arm64) kind_sum=20022bee6cfcd5086cb7234d218e3454e6090022f2a8f55d1fa7fcf42c3867a2
+           kubectl_sum=922df28df248cc00a9e025f947704f1d1482de64ece54cfe57e61f19eaf1eef3
+           helm_sum=df31cb61680ef728f82c770e5280dd565617bee6b039d37e85c677288be4bbb0 ;;
+    amd64) kind_sum=aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+           kubectl_sum=6129359f4e1f3848a5572ccb0b26cf28b8ca08cef38c95a765b2f64a2c961a2f
+           helm_sum=d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983 ;;
+    *) echo "Unsupported architecture $arch" >&2; exit 1 ;;
+esac
+fetch() { # file url sha256
+    curl -fsSL --proto "=https" -o "$1" "$2"
+    printf "%s  %s\n" "$3" "$1" | sha256sum -c --quiet -
+}
+binary() { # name url sha256
+    if [ -x "/usr/local/bin/$1" ] && printf "%s  %s\n" "$3" "/usr/local/bin/$1" | sha256sum -c --quiet - 2>/dev/null; then
+        return 0
+    fi
+    fetch "/tmp/$1" "$2" "$3"
+    install -m 0755 "/tmp/$1" "/usr/local/bin/$1"
+    rm -f "/tmp/$1"
+}
+binary kind "https://github.com/kubernetes-sigs/kind/releases/download/$1/kind-linux-$arch" "$kind_sum"
+binary kubectl "https://dl.k8s.io/release/$2/bin/linux/$arch/kubectl" "$kubectl_sum"
+if ! /usr/local/bin/helm version --short 2>/dev/null | grep -q "^$3+"; then
+    fetch /tmp/helm.tgz "https://get.helm.sh/helm-$3-linux-$arch.tar.gz" "$helm_sum"
+    tar -xzf /tmp/helm.tgz -C /tmp "linux-$arch/helm"
+    install -m 0755 "/tmp/linux-$arch/helm" /usr/local/bin/helm
+    rm -rf /tmp/helm.tgz "/tmp/linux-$arch"
+fi
+echo "kind $(kind version | cut -d" " -f2), kubectl $(kubectl version --client -o yaml | sed -n "s/^  gitVersion: //p"), helm $(helm version --short)"
+' sh "$kind_version" "$kubectl_version" "$helm_version" </dev/null
+}
+
+need_vm() {
+    if ! exists; then
+        echo "Test VM $profile does not exist; run: scripts/vm up" >&2
+        exit 1
+    fi
+    check_isolation
+}
+
+case "${1-}" in
+    up)
+        "$root/scripts/disk-check" 10
+        take_lock
+        if ! exists; then
+            colima start -p "$profile" --cpu 4 --memory 6 --disk 15 --mount none \
+                --activate=false --ssh-config=false --port-forwarder none --runtime docker
+        elif ! colima status -p "$profile" >/dev/null 2>&1; then
+            colima start -p "$profile"
+        fi
+        check_isolation
+        provision
+        echo "Test VM $profile is ready (lock owner: $(owner))."
+        ;;
+    down) colima stop -p "$profile" ;;
+    delete)
+        if exists; then colima delete -p "$profile" --force; fi
+        if [ -d "$lock" ] && ! ours; then
+            echo "Test VM $profile is gone; the test-VM lock belongs to $(owner) and was left in place."
+        else
+            release_lock
+            echo "Test VM $profile is gone and the test-VM lock is released."
+        fi
+        ;;
+    ssh)
+        shift
+        need_vm
+        in_vm "$@"
+        ;;
+    sync)
+        # Only tracked files: ignored data (.cluster/, secrets, build output) never goes in.
+        need_vm
+        cd "$root"
+        # shellcheck disable=SC2016 # Expands inside the VM.
+        git ls-files -z | COPYFILE_DISABLE=1 tar -cf - --null -T - |
+            in_vm sh -c 'rm -rf "$HOME/tidedb" && mkdir -m 700 "$HOME/tidedb" && tar -xf - -C "$HOME/tidedb"'
+        echo "Synced $(git ls-files | wc -l | tr -d ' ') tracked files to ~/tidedb in $profile."
+        ;;
+    load)
+        image=${2:?Usage: scripts/vm load IMAGE}
+        need_vm
+        arch=$(docker info --format '{{.Architecture}}')
+        case "$arch" in
+            aarch64 | arm64) platform=linux/arm64 ;;
+            x86_64 | amd64) platform=linux/amd64 ;;
+            *) echo "Unsupported Docker architecture $arch" >&2; exit 1 ;;
+        esac
+        archive=$(mktemp "${TMPDIR:-/tmp}/tidedb-image.XXXXXX")
+        trap 'rm -f "$archive"' EXIT
+        # The containerd image store needs --platform for multi-platform images.
+        docker save --platform "$platform" -o "$archive" "$image" 2>/dev/null || docker save -o "$archive" "$image"
+        sum=$(shasum -a 256 "$archive" 2>/dev/null || sha256sum "$archive")
+        sum=${sum%% *}
+        echo "Image $image archive sha256 $sum (workstation)"
+        # shellcheck disable=SC2016 # The script expands inside the VM.
+        in_vm sh -euc 'f=$(mktemp); trap "rm -f \"\$f\"" EXIT; cat > "$f"
+got=$(sha256sum "$f" | cut -d" " -f1); echo "Image archive sha256 $got (test VM)"
+[ "$got" = "$1" ] || { echo "Checksum mismatch; not loading." >&2; exit 1; }
+docker load -q -i "$f"' sh "$sum" < "$archive"
+        ;;
+    *)
+        echo 'Usage: scripts/vm up | down | delete | ssh [COMMAND...] | sync | load IMAGE' >&2
+        exit 2
+        ;;
+esac
