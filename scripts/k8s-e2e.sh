@@ -215,10 +215,19 @@ k exec tidedb-client -- sh -c '
   echo "writes acknowledged: $ok, failed: $failed"' >/tmp/tidedb-e2e-del.log 2>&1 &
 WRITER=$!
 sleep 1
+old_uid=$(k get pod "$RELEASE-1" -o jsonpath='{.metadata.uid}')
 k delete pod "$RELEASE-1" --wait=false
 wait $WRITER
 cat /tmp/tidedb-e2e-del.log
 grep -q "failed: 0" /tmp/tidedb-e2e-del.log || fail "writes failed while a pod was deleted"
+# The old pod may still be stopping, or already gone before the StatefulSet has created the
+# new one (then "kubectl wait" fails at once with NotFound): wait for a pod with a new UID.
+for _ in $(seq 1 90); do
+  uid=$(k get pod "$RELEASE-1" -o jsonpath='{.metadata.uid}' 2>/dev/null || true)
+  [[ -n $uid && $uid != "$old_uid" ]] && break
+  sleep 2
+done
+[[ -n $uid && $uid != "$old_uid" ]] || fail "the StatefulSet did not recreate $RELEASE-1"
 k wait --for=condition=Ready "pod/$RELEASE-1" --timeout 180s >/dev/null
 wait_members up 3 60
 for _ in $(seq 1 60); do [[ $(scrape_all tidedb_hints_pending) == 0 ]] && break; sleep 2; done
