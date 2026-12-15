@@ -137,6 +137,17 @@ spec:
             - name: TIDEDB_TOKEN_FILE
               value: {{ $authDir }}/admin-token
             {{- end }}
+            {{- if .Values.topology.fromNodeLabels }}
+            # Copied from the node's labels onto the pod when it is scheduled (Kubernetes 1.35+).
+            - name: TIDEDB_ZONE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['topology.kubernetes.io/zone']
+            - name: TIDEDB_REGION
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['topology.kubernetes.io/region']
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -206,6 +217,15 @@ spec:
       {{- else if .Values.affinity }}
       affinity:
         {{- toYaml .Values.affinity | nindent 8 }}
+      {{- end }}
+      {{- if .Values.topology.fromNodeLabels }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "tidedb.selectorLabels" . | nindent 14 }}
       {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

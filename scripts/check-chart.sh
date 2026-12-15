@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Renders the Helm chart and checks the output: plain with every optional feature, TLS and
-# authentication each with a generated and with an existing Secret, both together, and the
-# operator. `helm lint` checks syntax; this checks that the settings reach the manifests.
+# authentication each with a generated and with an existing Secret, both together, zones and
+# regions from node labels, and the operator. `helm lint` checks syntax; this checks that the
+# settings reach the manifests.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 chart=deploy/helm/tidedb
@@ -27,6 +28,16 @@ for s in "kind: TideDBCluster" "kind: Role" "kind: RoleBinding" "kind: ServiceAc
   lacks "$plain" "$s" "without the operator"
 done
 echo "ok: every optional feature, plain HTTP"
+for s in "TIDEDB_ZONE" "TIDEDB_REGION" "topologySpreadConstraints"; do
+  lacks "$plain" "$s" "without topology.fromNodeLabels"
+done
+topo=$(render --set topology.fromNodeLabels=true --show-only templates/statefulset.yaml)
+for s in "name: TIDEDB_ZONE" "name: TIDEDB_REGION" "fieldPath: metadata.labels['topology.kubernetes.io/zone']" \
+         "fieldPath: metadata.labels['topology.kubernetes.io/region']" "topologySpreadConstraints:" \
+         "topologyKey: topology.kubernetes.io/zone" "whenUnsatisfiable: ScheduleAnyway"; do
+  has "$topo" "$s" "topology.fromNodeLabels"
+done
+echo "ok: zones and regions from node labels"
 
 secret=$(render --set tls.enabled=true --show-only templates/tls-secret.yaml)
 for s in "kind: Secret" "name: tidedb-tls" "helm.sh/resource-policy: keep" "tls.crt: " "tls.key: " "ca.crt: "; do

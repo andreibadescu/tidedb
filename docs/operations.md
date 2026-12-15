@@ -107,10 +107,10 @@ add it again with an empty data directory and the new zone.
 them. Upgrade every node (a rolling restart is fine: newer nodes and 0.2 nodes understand each
 other's messages) before you start any node with a zone.
 
-**On Kubernetes.** Set `TIDEDB_ZONE` to the zone of the node a pod runs on. The Helm chart does
-not do this yet (its pods do not know their node's zone); spread the pods across zones with
-`topologySpreadConstraints` and set the variable per pod only if each pod stays in one zone, for
-example with one StatefulSet per zone.
+**On Kubernetes.** Install the Helm chart with `topology.fromNodeLabels=true`: each pod then takes
+its zone and region from its node's `topology.kubernetes.io/zone` and
+`topology.kubernetes.io/region` labels, and the pods are spread across zones. See
+[Zones and regions in the chart](deployment.md#zones-and-regions-in-the-chart).
 
 ### Runbook: add zones to a running cluster
 

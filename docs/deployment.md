@@ -137,12 +137,37 @@ helm test tidedb                             # put/get/delete through the Servic
 
 Main values (see `values.yaml` for all): `replicaCount`, `image.*`, `cluster.replicationFactor`,
 `cluster.vnodes`, `config.*` (WAL sync, timeouts, repair interval, grace period),
-`persistence.*`, `resources`, `antiAffinity` (`soft`, `hard` or `none`), `tls.*`, `auth.*`,
-`operator.*`, `networkPolicy.*`, `serviceMonitor.*`, `prometheusRule.*` and `grafanaDashboard.*`.
+`persistence.*`, `resources`, `antiAffinity` (`soft`, `hard` or `none`), `topology.fromNodeLabels`,
+`tls.*`, `auth.*`, `operator.*`, `networkPolicy.*`, `serviceMonitor.*`, `prometheusRule.*` and
+`grafanaDashboard.*`.
 
 `scripts/check-chart.sh` (part of `./check` and CI) renders the chart with every optional
 feature, with TLS and with authentication (each with a generated and with an existing Secret),
-with both together, and with the operator, and checks that the settings reach the manifests.
+with both together, with zones and regions from node labels, and with the operator, and checks
+that the settings reach the manifests.
+
+### Zones and regions in the chart
+
+With `topology.fromNodeLabels=true` each TideDB node takes its zone and region from the
+Kubernetes node its pod runs on, so the copies of each key go to different zones (see
+[Zones](operations.md#zones) and [Regions](operations.md#regions)):
+
+```bash
+helm install tidedb deploy/helm/tidedb --set topology.fromNodeLabels=true
+```
+
+Cloud providers label nodes with `topology.kubernetes.io/zone` and
+`topology.kubernetes.io/region`. Kubernetes 1.35 and later copies those two labels onto each pod
+when it is scheduled, and the chart reads them through the downward API into `TIDEDB_ZONE` and
+`TIDEDB_REGION`: no ClusterRole, no init container. It also spreads the pods across zones
+(`topologySpreadConstraints`, best effort). A pod whose node has no such labels runs without a
+zone. With a persistent volume per pod, a pod stays in its volume's zone when it is rescheduled,
+so its zone does not change.
+
+Turn it on when you install a release. Existing nodes keep the zone they were created with (none),
+so turning it on later makes every pod whose node has a zone label refuse to start. To move a
+cluster to zones, install a new release with it on and copy the data across with
+[backup and restore](operations.md#backups-and-restore).
 
 ### TLS
 
@@ -391,9 +416,12 @@ and not have restarted. `scripts/vm-check k8s-secure` and the second CI job run
 with `tidedb metrics` inside each pod, which works in every mode (the API server's pod proxy
 would drop the token):
 
-1. Create a kind cluster, then build the image and load it.
-2. Install the chart with the NetworkPolicy on, then run `helm test`.
-3. Start an in-cluster client pod, then check cluster status and a put/get through the Service.
+1. Create a kind cluster, label its node with zone `kind-a` and region `kind`, then build the
+   image and load it.
+2. Install the chart with the NetworkPolicy on and `topology.fromNodeLabels=true`, then run
+   `helm test`.
+3. Start an in-cluster client pod, then check cluster status (every member in zone `kind-a` of
+   region `kind`) and a put/get through the Service.
 4. With `--auth`: check the refused requests, then add a token to the Secret and wait until
    every pod accepts it, without a restart.
 5. Delete `tidedb-1` while writing at quorum. Every write must succeed, the hints must drain,

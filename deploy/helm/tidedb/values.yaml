@@ -17,7 +17,8 @@ clusterDomain: cluster.local
 cluster:
   # A node refuses to join a cluster with a different name.
   name: tidedb
-  # Copies of every key. Must not change after the cluster holds data.
+  # Copies of every key: a number (copies in each region), or a list such as
+  # "eu-west=3,us-east=2". Must not change after the cluster holds data.
   replicationFactor: 3
   # Ring positions per node. Must not change after the cluster holds data.
   vnodes: 128
@@ -77,6 +78,16 @@ antiAffinity: soft
 affinity: {}
 nodeSelector: {}
 tolerations: []
+
+# Zones and regions (docs/operations.md, Zones and Regions).
+topology:
+  # Give each node the zone and region of the Kubernetes node its pod runs on, from the
+  # topology.kubernetes.io/zone and topology.kubernetes.io/region labels, which Kubernetes 1.35
+  # and later copies onto pods (read through the downward API; no extra permissions). Pods
+  # without the labels run without a zone. Also spreads the pods across zones. For new releases:
+  # a node keeps the zone its data directory was created with, so turning this on for existing
+  # pods makes them refuse to start.
+  fromNodeLabels: false
 podAnnotations: {}
 podLabels: {}
 

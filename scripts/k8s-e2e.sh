@@ -10,7 +10,8 @@
 #   --auth           install with auth.enabled=true: every step sends a token
 #   --operator       install with operator.enabled=true: scale with helm upgrade alone
 #
-# Steps: build the image, load it into kind, install the chart, run `helm test`, then check
+# Steps: build the image, load it into kind, label its node with a zone and a region, install the
+# chart (taking each pod's zone and region from it), run `helm test`, check the zones, then check
 # reads and writes through the Service, (with --auth) refused requests and a token added
 # without restarts, recovery from a deleted pod, a rolling restart under load, scaling out to 4
 # and back in to 3 (with the scale-down script, or with --operator through helm upgrade while a
@@ -92,12 +93,15 @@ if ! $REUSE || kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
   kind load docker-image "$IMAGE" --name "$CLUSTER" >/dev/null
 fi
 
-step "install the chart (3 replicas, NetworkPolicy on, TLS $TLS, authentication $AUTH, operator $OPERATOR)"
+# Kubernetes copies these node labels onto pods scheduled afterwards; the chart reads them as
+# each node's zone and region (topology.fromNodeLabels).
+kubectl label nodes --all --overwrite topology.kubernetes.io/zone=kind-a topology.kubernetes.io/region=kind >/dev/null
+step "install the chart (3 replicas, NetworkPolicy on, zones from node labels, TLS $TLS, authentication $AUTH, operator $OPERATOR)"
 kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 helm upgrade --install "$RELEASE" deploy/helm/tidedb -n "$NS" --wait --timeout 5m \
   --set image.repository=tidedb --set image.tag=e2e --set image.pullPolicy=Never \
   --set networkPolicy.enabled=true --set resources.requests.cpu=50m --set tls.enabled="$TLS" \
-  --set auth.enabled="$AUTH" --set operator.enabled="$OPERATOR"
+  --set auth.enabled="$AUTH" --set operator.enabled="$OPERATOR" --set topology.fromNodeLabels=true
 k get pods -o wide
 if $TLS; then
   # The generated Secret must survive every later upgrade unchanged.
@@ -130,6 +134,9 @@ cli cluster status
 cli put e2e:hello world --consistency all >/dev/null 2>&1
 [[ $(cli get e2e:hello --consistency all) == world ]] || fail "put/get through the Service"
 echo "put/get through the Service: ok"
+located=$(cli cluster status --json | python3 -c 'import json,sys; print(sum((m["zone"], m["region"]) == ("kind-a", "kind") for m in json.load(sys.stdin)["members"]))')
+[[ $located == 3 ]] || fail "expected 3 members in zone kind-a of region kind, got $located"
+echo "zones and regions from node labels: ok"
 
 # The TideDBCluster's phase, replica count and the pod being removed (empty when none).
 cluster_state() { k get tidedbcluster "$RELEASE" -o jsonpath='{.status.phase} {.status.replicas} {.status.decommissioning.pod}'; }
