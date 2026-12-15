@@ -166,8 +166,12 @@ async fn roles_limit_what_a_token_can_do() {
     let n = AuthNode::start(&token_file(&["monitor", "read", "write", "admin"])).await;
     n.client("t-admin").put("k", "v", None).await;
     // (request, the lowest role that may make it)
-    let requests = ["metrics", "cluster", "get", "put", "delete", "repair"];
-    let lowest = ["monitor", "monitor", "read", "write", "write", "admin"];
+    let requests = [
+        "metrics", "cluster", "get", "scan", "put", "delete", "repair",
+    ];
+    let lowest = [
+        "monitor", "monitor", "read", "read", "write", "write", "admin",
+    ];
     let roles = ["monitor", "read", "write", "admin"];
     for (rank, role) in roles.iter().enumerate() {
         let c = n.client(&format!("t-{role}"));
@@ -176,6 +180,13 @@ async fn roles_limit_what_a_token_can_do() {
                 "metrics" => c.get_path("/metrics").await,
                 "cluster" => c.get_path("/v1/cluster").await,
                 "get" => c.get("k", None).await,
+                "scan" => {
+                    let r = c.get_path("/v1/scan?limit=10").await;
+                    if r.status == 200 {
+                        assert_eq!(r.json()["records"][0]["key"], "k", "{role} scan");
+                    }
+                    r
+                }
                 "put" => c.put("k", "v", None).await,
                 "delete" => c.delete("other", None).await,
                 _ => c.post("/v1/admin/repair").await,
@@ -205,8 +216,8 @@ async fn roles_limit_what_a_token_can_do() {
             }
         }
     }
-    // monitor: 4 refused, read: 3, write: 1, admin: 0.
-    assert_eq!(n.failures("forbidden"), 8);
+    // monitor: 5 refused, read: 3, write: 1, admin: 0.
+    assert_eq!(n.failures("forbidden"), 9);
     // An endpoint that does not exist needs a token of any role, then answers 404.
     assert_eq!(
         n.client("t-monitor").get_path("/v1/nothing").await.status,

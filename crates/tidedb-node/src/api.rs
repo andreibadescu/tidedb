@@ -9,10 +9,12 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
 use tidedb_types::api::{
-    ErrorDetail, ErrorResponse, LoadResponse, MAX_LOAD_BYTES, SnapshotRequest, TIMESTAMP_HEADER,
-    WriteResponse,
+    DEFAULT_SCAN_LIMIT, ErrorDetail, ErrorResponse, LoadResponse, MAX_LOAD_BYTES, MAX_SCAN_LIMIT,
+    ScanRecord, ScanResponse, SnapshotRequest, TIMESTAMP_HEADER, WriteResponse,
 };
 use tidedb_types::{Consistency, MAX_VALUE_LEN};
 
@@ -24,6 +26,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
     let auth = shared.auth.clone();
     let router = Router::new()
         .route("/v1/kv/{key}", get(get_kv).put(put_kv).delete(delete_kv))
+        .route("/v1/scan", get(scan))
         .route("/v1/cluster", get(cluster_status))
         .route("/v1/admin/repair", post(admin_repair))
         .route("/v1/admin/cleanup", post(admin_cleanup))
@@ -276,6 +279,74 @@ async fn delete_kv(
         delete_kv_inner(shared.clone(), path, query),
     )
     .await
+}
+
+#[derive(Deserialize)]
+struct ScanQuery {
+    cursor: Option<String>,
+    limit: Option<usize>,
+    consistency: Option<String>,
+    values: Option<bool>,
+}
+
+async fn scan_inner(
+    shared: Arc<Shared>,
+    query: Result<Query<ScanQuery>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    let Query(q) = query.map_err(|e| RequestError::Invalid(e.body_text()))?;
+    let cursor = match &q.cursor {
+        None => crate::scan::Cursor::START,
+        Some(c) => crate::scan::Cursor::parse(c).map_err(RequestError::Invalid)?,
+    };
+    let limit = q.limit.unwrap_or(DEFAULT_SCAN_LIMIT);
+    if !(1..=MAX_SCAN_LIMIT).contains(&limit) {
+        return Err(RequestError::Invalid(format!(
+            "limit must be 1 to {MAX_SCAN_LIMIT}, not {limit}"
+        ))
+        .into());
+    }
+    let cl = match q.consistency {
+        None => Consistency::default(),
+        Some(s) => s
+            .parse()
+            .map_err(|e: tidedb_types::ParseConsistencyError| {
+                RequestError::Invalid(e.to_string())
+            })?,
+    };
+    let values = q.values.unwrap_or(true);
+    let node = node(&shared)?;
+    let page = node.scan(cursor, limit, cl).await?;
+    let records = page
+        .records
+        .into_iter()
+        .map(|r| {
+            let (key, key_base64) = match String::from_utf8(r.key) {
+                Ok(key) => (Some(key), None),
+                Err(e) => (None, Some(BASE64.encode(e.into_bytes()))),
+            };
+            ScanRecord {
+                key,
+                key_base64,
+                value: values.then(|| BASE64.encode(r.value.unwrap_or_default())),
+                timestamp: r.ts.to_string(),
+            }
+        })
+        .collect();
+    Ok(json(
+        StatusCode::OK,
+        &ScanResponse {
+            records,
+            next: page.next.map(|c| c.to_string()),
+        },
+    ))
+}
+
+/// One page of a scan in token order: `GET /v1/scan?cursor=&limit=&consistency=&values=`.
+async fn scan(
+    State(shared): State<Arc<Shared>>,
+    query: Result<Query<ScanQuery>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    timed(&shared, "scan", scan_inner(shared.clone(), query)).await
 }
 
 async fn metrics(State(shared): State<Arc<Shared>>) -> Response {

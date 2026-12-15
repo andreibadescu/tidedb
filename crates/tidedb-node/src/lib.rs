@@ -21,6 +21,7 @@ pub mod protocol;
 pub mod repair;
 pub mod ring;
 pub mod runtime;
+pub mod scan;
 mod snapshot;
 pub mod tls;
 mod topology;

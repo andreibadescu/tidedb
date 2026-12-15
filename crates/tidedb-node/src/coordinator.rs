@@ -187,12 +187,12 @@ impl Node {
                     outstanding -= 1;
                     acks += ok as usize;
                 }
-                _ = &mut deadline => return Err(RequestError::Timeout { what: "write", required, answered: acks }),
+                _ = &mut deadline => return Err(RequestError::Timeout { what: "write".into(), required, answered: acks }),
             }
         }
         if acks < required {
             return Err(RequestError::InsufficientReplicas {
-                what: "write",
+                what: "write".into(),
                 required,
                 answered: acks,
             });
@@ -241,13 +241,13 @@ impl Node {
                     }
                 }
                 _ = &mut deadline => {
-                    return Err(RequestError::Timeout { what: "read", required, answered: answers.len() })
+                    return Err(RequestError::Timeout { what: "read".into(), required, answered: answers.len() })
                 }
             }
         }
         if answers.len() < required {
             return Err(RequestError::InsufficientReplicas {
-                what: "read",
+                what: "read".into(),
                 required,
                 answered: answers.len(),
             });

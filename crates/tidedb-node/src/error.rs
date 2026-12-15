@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use tidedb_storage::StorageError;
 use tidedb_types::ValidationError;
 
@@ -14,13 +16,13 @@ pub enum RequestError {
     Conflict(String),
     #[error("{what}: {required} replicas required, {answered} answered")]
     InsufficientReplicas {
-        what: &'static str,
+        what: Cow<'static, str>,
         required: usize,
         answered: usize,
     },
     #[error("{what} timed out: {required} replicas required, {answered} answered in time")]
     Timeout {
-        what: &'static str,
+        what: Cow<'static, str>,
         required: usize,
         answered: usize,
     },

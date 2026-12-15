@@ -113,6 +113,34 @@ pub struct LoadResponse {
     pub records: usize,
 }
 
+/// One record of a scan page (`GET /v1/scan`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanRecord {
+    /// The key, if it is UTF-8 (every key written through the API is).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// The key in base64, only if it is not UTF-8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_base64: Option<String>,
+    /// The value in base64 (standard alphabet, with padding); left out with `values=false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// Timestamp of the version returned, in `wall_ms.logical.node` form.
+    pub timestamp: String,
+}
+
+/// Response to `GET /v1/scan`: one page, and the cursor of the next one (`null` at the end of
+/// the ring).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanResponse {
+    pub records: Vec<ScanRecord>,
+    pub next: Option<String>,
+}
+
+/// Records per scan page when `limit` is not given, and the largest `limit` accepted.
+pub const DEFAULT_SCAN_LIMIT: usize = 1_000;
+pub const MAX_SCAN_LIMIT: usize = 10_000;
+
 /// Largest body `POST /v1/admin/load` accepts.
 pub const MAX_LOAD_BYTES: usize = 16 * 1024 * 1024;
 

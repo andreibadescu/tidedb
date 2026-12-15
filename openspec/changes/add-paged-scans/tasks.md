@@ -6,8 +6,8 @@
 
 ## 2. Node
 
-- [ ] 2.1 Add the `/internal/v1/scan` peer route, the cursor format and the coordinator's page walk (non-wrapping intervals, consistency level, the cut at a short replica answer, 64 intervals per page); verify with unit tests of the cursor and of the merge, broken once (no cut at a short answer) to confirm a test fails
-- [ ] 2.2 Add `GET /v1/scan` (parameters, base64 values, `key_base64`, `read` role, metrics); verify with cluster tests: every key once, keys only, invalid parameters, newest version at `all`, short answers, a down replica, a node joining between pages, roles and metrics
+- [x] 2.1 Add the `/internal/v1/scan` peer route, the cursor format and the coordinator's page walk (non-wrapping intervals, consistency level, the cut at a short replica answer, 64 intervals per page); verify with unit tests of the cursor and of the merge, broken once (no cut at a short answer) to confirm a test fails
+- [x] 2.2 Add `GET /v1/scan` (parameters, base64 values, `key_base64`, `read` role, metrics); verify with cluster tests: every key once, keys only, invalid parameters, newest version at `all`, short answers, a down replica, a node joining between pages, roles and metrics
 
 ## 3. CLI
 

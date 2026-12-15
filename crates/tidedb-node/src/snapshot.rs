@@ -227,7 +227,7 @@ impl Node {
             let acks = replicas.iter().filter(|t| stored.contains(t)).count();
             if acks < required {
                 return Err(RequestError::InsufficientReplicas {
-                    what: "load",
+                    what: "load".into(),
                     required,
                     answered: acks,
                 });

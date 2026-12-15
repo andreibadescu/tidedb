@@ -127,6 +127,31 @@ async fn requests_are_counted_by_outcome_and_the_format_is_valid() {
 }
 
 #[tokio::test]
+async fn scan_pages_are_counted() {
+    let c = TestCluster::start(3).await;
+    let api = c.client(0);
+    for i in 0..20 {
+        assert_eq!(api.put(&format!("k{i}"), "v", None).await.status, 200);
+    }
+    let n = |text: &str, series: &str| value(text, series).unwrap_or(0.0);
+    let ok = "tidedb_requests_total{op=\"scan\",status=\"ok\"}";
+    let invalid = "tidedb_requests_total{op=\"scan\",status=\"invalid_request\"}";
+    let count = "tidedb_request_duration_seconds_count{op=\"scan\"}";
+    let replica = "tidedb_replica_requests_total{kind=\"scan\",result=\"ok\"}";
+    let before = scrape(&api).await;
+    assert_eq!(api.get_path("/v1/scan?limit=5").await.status, 200);
+    assert_eq!(api.get_path("/v1/scan").await.status, 200);
+    assert_eq!(api.get_path("/v1/scan?cursor=xyz").await.status, 400);
+    let after = scrape(&api).await;
+    check_format(&after);
+    assert_eq!(n(&after, ok) - n(&before, ok), 2.0);
+    assert_eq!(n(&after, invalid) - n(&before, invalid), 1.0);
+    assert_eq!(n(&after, count) - n(&before, count), 3.0);
+    assert!(n(&after, replica) > n(&before, replica), "{after}");
+    c.shutdown().await;
+}
+
+#[tokio::test]
 async fn metrics_are_served_during_startup() {
     let dir = tempfile::tempdir().unwrap();
     let (release, wait) = tokio::sync::oneshot::channel();

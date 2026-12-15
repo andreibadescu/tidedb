@@ -13,7 +13,7 @@
 //! | Role      | Allows                                          |
 //! |-----------|-------------------------------------------------|
 //! | `monitor` | `GET /metrics`, `GET /v1/cluster`               |
-//! | `read`    | plus `GET /v1/kv/{key}`                         |
+//! | `read`    | plus `GET /v1/kv/{key}` and `GET /v1/scan`      |
 //! | `write`   | plus `PUT` and `DELETE /v1/kv/{key}`            |
 //! | `admin`   | plus `POST /v1/admin/...`                       |
 //!
@@ -90,6 +90,8 @@ pub fn required_role(method: &Method, route: Option<&str>) -> Option<Role> {
         "/health/live" | "/health/ready" => Some(Role::Monitor),
         "/metrics" | "/v1/cluster" => Some(Role::Monitor),
         "/v1/kv/{key}" if read => Some(Role::Read),
+        // Only GET is routed; other methods get 405 after this check.
+        "/v1/scan" => Some(Role::Read),
         "/v1/kv/{key}" => Some(Role::Write),
         _ => Some(Role::Admin),
     }
@@ -546,6 +548,8 @@ mod tests {
         assert_eq!(need(Method::PUT, "/v1/kv/{key}"), Some(Role::Write));
         assert_eq!(need(Method::DELETE, "/v1/kv/{key}"), Some(Role::Write));
         assert_eq!(need(Method::POST, "/v1/kv/{key}"), Some(Role::Write));
+        assert_eq!(need(Method::GET, "/v1/scan"), Some(Role::Read));
+        assert_eq!(need(Method::POST, "/v1/scan"), Some(Role::Read));
         assert_eq!(need(Method::POST, "/v1/admin/repair"), Some(Role::Admin));
         assert_eq!(
             need(Method::POST, "/v1/admin/remove/{node_id}"),

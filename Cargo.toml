@@ -17,6 +17,8 @@ tidedb-node = { path = "crates/tidedb-node" }
 
 anyhow = "=1.0.105"
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "matched-path", "query", "tokio"] }
+# Values in scan pages; already used by other dependencies.
+base64 = "=0.22.1"
 clap = { version = "=4.6.10", features = ["derive", "env"] }
 crc32fast = "=1.5.6"
 futures = "=0.3.34"

@@ -11,6 +11,7 @@ pub const WRITE: &str = "/internal/v1/write";
 pub const READ: &str = "/internal/v1/read";
 pub const MERKLE: &str = "/internal/v1/merkle";
 pub const FETCH: &str = "/internal/v1/fetch";
+pub const SCAN: &str = "/internal/v1/scan";
 
 /// One gossip round: the sender's full view. The reply carries the receiver's view
 /// ("push-pull"), so both sides learn from one exchange.
@@ -87,4 +88,24 @@ pub struct FetchRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FetchReply {
     pub records: Vec<Record>,
+}
+
+/// One page of the token interval `[lo, hi]` (inclusive, not wrapping) from a replica: the
+/// newest local version of each key after the position `(lo, after)` (from the first key of
+/// token `lo` without `after`), tombstones included, at most `limit` records and about
+/// `max_bytes` of keys and values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicaScan {
+    pub lo: u64,
+    pub hi: u64,
+    pub after: Option<Vec<u8>>,
+    pub limit: u32,
+    pub max_bytes: u32,
+}
+
+/// `more` is true if the replica holds records of the interval after the last one returned.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanReply {
+    pub records: Vec<Record>,
+    pub more: bool,
 }
