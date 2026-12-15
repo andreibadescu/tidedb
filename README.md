@@ -37,9 +37,9 @@ accepting reads and writes. When the node returns, the others catch it up automa
 | Area | What TideDB does | Read more |
 |---|---|---|
 | Storage | LSM tree: write-ahead log with **group commit**, memtable, SSTables with **bloom filters** and checksums, **size-tiered compaction**, crash recovery that ignores torn writes | [storage](docs/architecture.md#storage-engine-one-node) |
-| Partitioning | **Consistent hashing** with 128 virtual nodes per node; adding a node moves only the keys it takes over; **zone-aware replicas** put each key's copies in different racks or availability zones, so losing a zone keeps every key at `quorum` | [partitioning](docs/architecture.md#partitioning-which-nodes-store-a-key), [zones](docs/operations.md#zones) |
+| Partitioning | **Consistent hashing** with 128 virtual nodes per node; adding a node moves only the keys it takes over; **zone-aware replicas** put each key's copies in different racks or availability zones, so losing a zone keeps every key at `quorum`; **regions** each keep their own number of copies (`eu-west=3,us-east=2`) | [partitioning](docs/architecture.md#partitioning-which-nodes-store-a-key), [zones](docs/operations.md#zones), [regions](docs/operations.md#regions) |
 | Membership | **Gossip** (push-pull) with seed nodes, generation/version merge rules, local **failure detection** | [membership](docs/architecture.md#membership-who-is-in-the-cluster) |
-| Replication | N copies (default 3), per-request consistency **`one` / `quorum` / `all`**, **strict quorum** so quorum reads see quorum writes | [replication](docs/architecture.md#replication-keeping-n-copies) |
+| Replication | N copies (default 3), per-request consistency **`one` / `quorum` / `all` / `local_quorum`** (a majority in the coordinator's region only), **strict quorum** so quorum reads see quorum writes | [replication](docs/architecture.md#replication-keeping-n-copies) |
 | Conflicts | **Hybrid logical clocks** + last-write-wins; tombstones for deletes | [timestamps](docs/architecture.md#timestamps-and-last-write-wins) |
 | Self-healing | **Hinted handoff**, **read repair**, **Merkle-tree anti-entropy** that sends only differing buckets | [hints](docs/architecture.md#hinted-handoff), [repair](docs/architecture.md#anti-entropy-repair) |
 | Topology | New nodes **stream their data before serving reads**; **decommission** hands data over; dead nodes can be removed | [topology](docs/architecture.md#topology-changes) |
@@ -125,10 +125,10 @@ tidedb --node 127.0.0.1:7090 get user:42
 # Crash node 2 (SIGKILL). After ~5 s the others mark it down.
 scripts/cluster.sh kill 2
 sleep 6 && tidedb cluster status
-#    NODE ID   ADDRESS         PEER ADDRESS    ZONE  STATUS  OWNS   GEN
-# *  017fc7a2  127.0.0.1:7070  127.0.0.1:7071  -     up      33.6%  1
-#    65394965  127.0.0.1:7080  127.0.0.1:7081  -     down    32.1%  1
-#    91e6092e  127.0.0.1:7090  127.0.0.1:7091  -     up      34.3%  1
+#    NODE ID   ADDRESS         PEER ADDRESS    REGION  ZONE  STATUS  OWNS   GEN
+# *  017fc7a2  127.0.0.1:7070  127.0.0.1:7071  -       -     up      33.6%  1
+#    65394965  127.0.0.1:7080  127.0.0.1:7081  -       -     down    32.1%  1
+#    91e6092e  127.0.0.1:7090  127.0.0.1:7091  -       -     up      34.3%  1
 
 # Quorum (2 of 3) still works. "all" cannot, and says why.
 tidedb put order:1 paid
@@ -180,10 +180,10 @@ tidedb [--node http://127.0.0.1:7070] [--ca-cert ca.crt] [--token-file my.token]
 | `tidedb token create --name NAME --role ROLE --out FILE` | create a token for nodes with `--auth-tokens`; prints its token file line |
 | `tidedb metrics` | print the node's Prometheus metrics |
 
-Data commands take `--consistency one|quorum|all` (default `quorum`). The target node can also
-be set with `TIDEDB_NODE`; an `https://` address uses TLS, trusting the system's CA certificates
-plus `--ca-cert` (`TIDEDB_CA_CERT`). Nodes started with `--auth-tokens` need a token: from
-`--token-file` (`TIDEDB_TOKEN_FILE`) or `TIDEDB_TOKEN` (see
+Data commands take `--consistency one|quorum|all|local_quorum` (default `quorum`). The target
+node can also be set with `TIDEDB_NODE`; an `https://` address uses TLS, trusting the system's CA
+certificates plus `--ca-cert` (`TIDEDB_CA_CERT`). Nodes started with `--auth-tokens` need a token:
+from `--token-file` (`TIDEDB_TOKEN_FILE`) or `TIDEDB_TOKEN` (see
 [Authentication](docs/operations.md#authentication)). Exit codes: `0` success, `1` error
 (including an unreachable node or a refused token), `2` key not found.
 
@@ -278,11 +278,10 @@ scripts/vm delete                               # clean up after --keep or an in
 Possible next steps, roughly in order of value. Each would be planned as an OpenSpec change
 first.
 
-- **Several regions.** Building on zones: a replication factor per region and a consistency
-  level that waits only for a quorum of the replicas in the coordinator's region, with hints
-  and repair carrying writes between regions.
-- **Zones in the Helm chart.** Give each pod its node's zone, for example with one StatefulSet
-  per zone.
+- **Regions, further.** Changing the per-region list of a running cluster, streaming from the
+  nearest region when a node joins, and limits on bandwidth between regions.
+- **One StatefulSet per zone in the Helm chart**, so pods of an existing release can be moved to
+  zones without a new release.
 - **Operations.** Backup schedules in the operator (a CronJob does it today), metrics and leader
   election for the operator, node certificates reloaded
   without a restart, and rolling upgrades of the on-disk format (each data directory already

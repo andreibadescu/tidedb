@@ -44,10 +44,10 @@ and exits with code 2 and a message naming the bad setting if one is invalid.
 | `--data-dir` | `TIDEDB_DATA_DIR` | `./data` | Directory for SSTables, the write-ahead log, hints and the node identity |
 | `--cluster-name` | `TIDEDB_CLUSTER_NAME` | `tidedb` | Name of the cluster. A node refuses to join a cluster with a different name |
 | `--seeds` | `TIDEDB_SEEDS` | empty | Comma-separated peer addresses of seed nodes used to join the cluster. Empty, or only this node's own address: start a new cluster |
-| `--replication-factor` | `TIDEDB_REPLICATION_FACTOR` | `3` | Copies of every key: a number N (N copies in each region; without regions, N copies), or a list `REGION=N,...` such as `eu-west=3,us-east=2` (regions not listed hold none). Must be the same on every node. |
+| `--replication-factor` | `TIDEDB_REPLICATION_FACTOR` | `3` | Copies of every key: a number N (N copies in each region; without regions, N copies), or a list `REGION=N,...` such as `eu-west=3,us-east=2` (regions not listed hold none). Must be the same on every node. See [Regions](#regions) |
 | `--vnodes` | `TIDEDB_VNODES` | `128` | Positions on the hash ring per node (virtual nodes). Must be the same on every node |
 | `--zone` | `TIDEDB_ZONE` | none | Failure domain of this node (a rack or availability zone): the copies of a key go to different zones first. Fixed when the data directory is created. See [Zones](#zones) |
-| `--region` | `TIDEDB_REGION` | none | Region of this node (a data centre, far from the others; zones are places inside it): each region holds its own copies. Fixed when the data directory is created. |
+| `--region` | `TIDEDB_REGION` | none | Region of this node (a data centre, far from the others; zones are places inside it): each region holds its own copies. Fixed when the data directory is created. See [Regions](#regions) |
 | `--request-timeout-ms` | `TIDEDB_REQUEST_TIMEOUT_MS` | `2000` | Time a coordinator waits for replicas before failing a request |
 | `--gossip-interval-ms` | `TIDEDB_GOSSIP_INTERVAL_MS` | `1000` | Time between gossip rounds |
 | `--failure-timeout-ms` | `TIDEDB_FAILURE_TIMEOUT_MS` | `5000` | A peer with no new heartbeat for this long is marked down |
@@ -128,6 +128,67 @@ node at a time, using the ordinary join and decommission:
 
 Each step moves at most one copy of any key, the same as any join or leave, so `quorum` reads
 and writes keep working throughout.
+
+## Regions
+
+A **region** is a place far from the others: a data centre or a cloud region, tens of
+milliseconds away. Zones are places inside a region. Give each node its region with `--region`
+(`TIDEDB_REGION`), with the same naming rules as zones, for example
+`--region eu-west --zone eu-west-1a`.
+
+**Copies per region.** With regions, `--replication-factor` says how many copies each region
+keeps:
+
+| `--replication-factor` | Copies |
+| --- | --- |
+| `3` | 3 in every region (without regions: 3, as always) |
+| `eu-west=3,us-east=2` | 3 in `eu-west`, 2 in `us-east`, none in any other region |
+
+Inside each region the copies go to different zones first, as described under [Zones](#zones).
+With a list, every node needs a region the list names: a node without a region, or in a region
+the list leaves out, refuses to start (it could never hold data). The setting must be the same on
+every node, and a node with another one is refused when it joins. A cluster without regions is
+one region, so it places keys exactly as before.
+
+`GET /v1/cluster` gives each member's `region` and the setting as `replication`;
+`tidedb cluster status` shows a `REGION` column and the setting in its first line.
+
+**Choosing a consistency level.** Writes always go to every copy in every region. The level only
+decides how many answers the coordinator (the node the client talks to) waits for:
+
+| Level | Waits for | If a whole region is lost |
+| --- | --- | --- |
+| `one` | any 1 copy | works |
+| `local_quorum` | a majority of the copies in the coordinator's region | works in the other regions |
+| `quorum` | a majority of all copies, in all regions | works only if the remaining regions hold a majority of the copies |
+| `all` | every copy | fails |
+
+`local_quorum` answers at the speed of the coordinator's own region: it never waits for, and a
+read never even asks, another region. Two requests at `local_quorum` coordinated in the same
+region see each other (their majorities overlap), but a read in another region can return an
+older value until the write has arrived there. The other regions get the write from the write
+itself, from hints when a region was unreachable (delivered when it is back, within the hint
+window), and from anti-entropy repair, which compares every copy of a range whatever its region.
+Use `quorum` when a read in any region must see the latest write; with two regions of 3 copies
+each it needs 4 answers, so it waits for the other region on every request.
+
+`local_quorum` through a node whose region holds no copy of the key fails with
+`503 unavailable` and says so. That happens only while the first node of a new region is still
+joining: its region holds no copies until the node is up.
+
+**Adding a region.** With a single number, a new region is an ordinary join: start its first
+node with `--region` and the same `--replication-factor`. That node holds a copy of every key
+while it is its region's only node, and streams them all before it is ready, so give it room;
+add the region's other nodes one at a time. Changing a list of regions on a running cluster is
+not supported: it would move many copies at once. Plan the list when the cluster is created.
+
+A node's region is stored in `node.json` like its zone and cannot change; to move a node,
+decommission it and add it again with an empty data directory.
+
+**Upgrade first.** As with zones, 0.2 nodes do not know regions. A node logs a warning (at most
+once a minute) when it hears from a 0.2 node while zones or regions are in use:
+`a node of version 0.2 is in the cluster: it ignores zones and regions ...`. Upgrade every node
+before giving any node a zone or a region.
 
 ## TLS
 

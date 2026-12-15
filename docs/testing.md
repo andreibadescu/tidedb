@@ -74,10 +74,13 @@ temporarily broken on purpose (a "mutation") to confirm the test fails, then res
 | Each key's copies go to different zones | the first pass of the walk ignores zones (every node its own zone) | `copies_land_in_different_zones` and `fewer_zones_than_copies_still_gives_n_nodes` fail |
 | Fewer zones than copies still gives N nodes | the second pass of the walk skipped | `fewer_zones_than_copies_still_gives_n_nodes`, `placement_without_zones_is_unchanged` and 3 older ring tests fail |
 | Zones reach every node | gossip messages send empty zones | `zones_reach_every_node`, `losing_a_zone_keeps_every_key_readable` and `adding_a_zone_to_a_running_cluster` fail (nodes other than the seed place keys without the zones) |
-| A zone, once known, is kept | a newer state without a zone replaces the known one | `known_zones_are_kept_and_rebuild_the_ring` fails |
+| A zone, once known, is kept | a newer state without a zone replaces the known one | `known_zones_are_kept_and_rebuild_the_ring` (now `known_locations_are_kept_and_rebuild_the_ring`) fails |
 | A restarted seed writes to its real replicas | the stored members not loaded at start | `restarted_seed_keeps_its_view` fails (the restarted seed's ring has 1 node instead of 3) |
 | A damaged member file is not merged | `load` skips the duplicate-member check, or (separately) the empty-tokens check | `a_member_listed_twice_or_without_tokens_is_refused` fails at the matching assertion |
-| Messages from 0.2 nodes are read | the added field passes decoding errors on instead of reading "no zones" | `messages_from_0_2_nodes_read_without_zones` fails |
+| Messages from 0.2 nodes are read | the added field passes decoding errors on instead of reading "no zones" | `messages_from_0_2_nodes_read_without_zones` (now `..._without_locations`) fails |
+| Each region holds its own copies | a region's zone walk not limited to its own nodes | `copies_per_region`, `same_number_of_copies_in_each_region` and `membership_changes_with_regions_replace_at_most_one_member` fail |
+| Only a missing field marks a 0.2 sender | every decoding error of the added field read as "missing" | `an_unreadable_trailing_field_is_not_a_0_2_sender` fails |
+| `local_quorum` waits only for the coordinator's region | `local_quorum` counts every replica, like `quorum` | `local_quorum_counts_only_the_coordinators_region`, `local_quorum_keeps_working_without_the_other_region` (503, 4 replicas required, 3 answered) and `a_slow_region_does_not_delay_local_quorum` (3.0 s) fail |
 | A storage page always makes progress | the byte limit of 0 not raised to 1 | `zero_limits_still_make_progress` fails (an empty page with "more follows") |
 | A replica answer cut short hides no key | the coordinator's merge ignores "more follows" | `merge_stops_at_a_short_answer`, `short_replica_answer_hides_no_key` (11 of the 20 live large keys missing), `scan_visits_every_key_once` (818 of 900 keys) and `scan_resumes_after_a_node_joins` (583 of 600) fail |
 
@@ -535,8 +538,8 @@ These come from the `add-zone-aware-replicas` change.
 | Restart keeps identity (unchanged) | `tidedb-node/src/identity.rs::restart_keeps_identity_and_bumps_generation` |
 | Wrong cluster (unchanged) | `tidedb-node/src/identity.rs::wrong_cluster_names_both` |
 | Zone change refused | `tidedb-node/src/identity.rs::zone_is_pinned_at_first_start`, `::identity_from_before_zones_has_no_zone` |
-| Zones reach every node | `tidedb-node/tests/zones.rs::zones_reach_every_node`; `tidedb-node/src/membership.rs::known_zones_are_kept_and_rebuild_the_ring` |
-| Messages stay readable by 0.2 nodes | `tidedb-node/src/protocol.rs::messages_stay_readable_by_0_2_nodes`, `::messages_from_0_2_nodes_read_without_zones`, `::a_zone_list_of_the_wrong_length_is_ignored` |
+| Zones reach every node | `tidedb-node/tests/zones.rs::zones_reach_every_node`; `tidedb-node/src/membership.rs::known_locations_are_kept_and_rebuild_the_ring` |
+| Messages stay readable by 0.2 nodes | `tidedb-node/src/protocol.rs::messages_stay_readable_by_0_2_nodes`, `::messages_from_0_2_nodes_read_without_locations`, `::a_location_list_of_the_wrong_length_is_ignored` |
 | Adding a zone to a running cluster | `tidedb-node/tests/zones.rs::adding_a_zone_to_a_running_cluster` |
 | Inspect a three-node cluster (unchanged) | `tidedb-node/tests/membership.rs::cluster_status_lists_all_members_with_shares_adding_up_to_100` |
 | Status shows zones | `tidedb-node/tests/zones.rs::zones_reach_every_node` |
@@ -562,3 +565,76 @@ These come from the `remember-members-across-restarts` change.
 | Seed temporarily unavailable (unchanged) | `tidedb-node/tests/membership.rs::a_node_waits_for_an_unavailable_seed` |
 | Restarted seed keeps its view | `tidedb-node/tests/membership.rs::restarted_seed_keeps_its_view`; `tidedb-node/src/known_members.rs::members_round_trip_with_their_zones`, `::heartbeats_do_not_change_the_fingerprint` |
 | Unreadable member file | `tidedb-node/tests/membership.rs::a_damaged_member_file_is_ignored`; `tidedb-node/src/known_members.rs::a_damaged_file_is_named_in_the_error`, `::a_member_listed_twice_or_without_tokens_is_refused` |
+
+## Region scenarios
+
+These come from the `add-regions` change.
+
+### data-partitioning (regions)
+
+| Scenario | Test |
+|---|---|
+| Three distinct replicas (unchanged) | `tidedb-node/src/ring.rs::replica_lists_hold_distinct_nodes` |
+| Small cluster (unchanged) | `tidedb-node/src/ring.rs::small_cluster_uses_every_node` |
+| Adding a node (unchanged) | `tidedb-node/src/ring.rs::adding_a_node_moves_only_keys_it_takes_over` |
+| Membership changes with zones (unchanged) | `tidedb-node/src/ring.rs::membership_changes_with_zones_replace_at_most_one_member` |
+| Membership changes with regions | `tidedb-node/src/ring.rs::membership_changes_with_regions_replace_at_most_one_member` |
+| Mismatched replication factor (unchanged) | `tidedb-node/tests/membership.rs::mismatched_replication_factor_is_refused` |
+| Mismatched replication list | `tidedb-node/tests/regions.rs::mismatched_replication_lists_are_refused` |
+| Copies per region | `tidedb-node/src/ring.rs::copies_per_region` |
+| Same number of copies in each region | `tidedb-node/src/ring.rs::same_number_of_copies_in_each_region` |
+| Placement without regions is unchanged | `tidedb-node/src/ring.rs::placement_without_regions_is_unchanged` |
+| Regions in walk order | `tidedb-node/src/ring.rs::copies_per_region`, `::placement_without_regions_is_unchanged` |
+| Invalid region | `tidedb-node/src/config.rs::invalid_values_name_the_setting` |
+| Invalid replication factor | `tidedb-node/src/config.rs::invalid_values_name_the_setting`; `tidedb-node/src/ring.rs::replication_settings_parse_and_print`; `tidedb-node/tests/process.rs::invalid_replication_factor_fails_fast` |
+| Losing a region keeps every key | `tidedb-node/tests/regions.rs::local_quorum_keeps_working_without_the_other_region` |
+
+### replication (regions)
+
+| Scenario | Test |
+|---|---|
+| Quorum write with one replica down (unchanged) | `tidedb-node/tests/replication.rs::quorum_write_succeeds_with_one_replica_down` |
+| All write with one replica down (unchanged) | `tidedb-node/tests/replication.rs::all_write_fails_with_one_replica_down_and_says_why` |
+| One read with two replicas down (unchanged) | `tidedb-node/tests/replication.rs::read_at_one_succeeds_with_two_replicas_down` |
+| Local quorum with a region down | `tidedb-node/tests/regions.rs::local_quorum_keeps_working_without_the_other_region` |
+| A slow region does not delay local quorum | `tidedb-node/tests/regions.rs::a_slow_region_does_not_delay_local_quorum` |
+| Local quorum without local copies | `tidedb-node/src/coordinator.rs::local_quorum_counts_only_the_coordinators_region` |
+| Quorum write then quorum read (unchanged) | `tidedb-node/tests/replication.rs::quorum_read_after_quorum_write_sees_it_through_every_node` |
+| Local quorum write then local quorum read | `tidedb-node/tests/regions.rs::local_quorum_keeps_working_without_the_other_region` |
+| Hints carry writes to a region that was down | `tidedb-node/tests/regions.rs::local_quorum_keeps_working_without_the_other_region` |
+| Repair carries writes between regions | `tidedb-node/tests/regions.rs::repair_carries_writes_between_regions` |
+
+### cluster-membership (regions)
+
+| Scenario | Test |
+|---|---|
+| Restart keeps identity (unchanged) | `tidedb-node/src/identity.rs::restart_keeps_identity_and_bumps_generation` |
+| Wrong cluster (unchanged) | `tidedb-node/src/identity.rs::wrong_cluster_names_both` |
+| Zone change refused (unchanged) | `tidedb-node/src/identity.rs::zone_is_pinned_at_first_start`, `::identity_from_before_zones_has_no_zone` |
+| Region change refused | `tidedb-node/src/identity.rs::region_is_pinned_at_first_start` |
+| Zones reach every node (unchanged) | `tidedb-node/tests/zones.rs::zones_reach_every_node` |
+| Messages stay readable by 0.2 nodes | `tidedb-node/src/protocol.rs::messages_stay_readable_by_0_2_nodes`, `::messages_from_0_2_nodes_read_without_locations`, `::a_location_list_of_the_wrong_length_is_ignored` |
+| Adding a zone to a running cluster (unchanged) | `tidedb-node/tests/zones.rs::adding_a_zone_to_a_running_cluster` |
+| Regions reach every node | `tidedb-node/tests/regions.rs::regions_reach_every_node`; `tidedb-node/src/membership.rs::known_locations_are_kept_and_rebuild_the_ring`; `tidedb-node/src/known_members.rs::members_round_trip_with_their_zones` (regions too), `::a_file_from_before_regions_reads_without_regions` |
+| Unreadable trailing field | `tidedb-node/src/protocol.rs::an_unreadable_trailing_field_is_not_a_0_2_sender` |
+| Warning about 0.2 nodes | `tidedb-node/src/gossip.rs::warning_about_0_2_nodes_needs_locations_and_waits_a_minute` |
+
+### client-api, cli-client, scans, kubernetes-deployment (regions)
+
+| Scenario | Test |
+|---|---|
+| Successful put (unchanged) | `tidedb-node/tests/api.rs::put_get_delete_round_trip` |
+| Inspect a three-node cluster (unchanged) | `tidedb-node/tests/membership.rs::cluster_status_lists_all_members_with_shares_adding_up_to_100` |
+| Status shows zones (unchanged) | `tidedb-node/tests/zones.rs::zones_reach_every_node` |
+| Status shows regions | `tidedb-node/tests/regions.rs::regions_reach_every_node` |
+| Status table (now with a `REGION` column) | `tidedb-cli/tests/cli.rs::cluster_status_shows_one_row_per_node` |
+| Status table with zones (unchanged) | `tidedb-cli/tests/cli.rs::cluster_status_shows_zones` |
+| Status table with regions | `tidedb-cli/tests/cli.rs::cluster_status_shows_regions` |
+| Round trip (unchanged) | `tidedb-cli/tests/cli.rs::put_get_delete_round_trip` |
+| Missing key (CLI, unchanged) | `tidedb-cli/tests/cli.rs::missing_key_exits_with_code_2` |
+| Local quorum from the CLI | `tidedb-cli/tests/cli.rs::local_quorum_from_the_cli` |
+| Scan at all returns the newest version (unchanged) | `tidedb-node/tests/scan.rs::scan_at_all_returns_the_newest_version` |
+| Short replica answer hides no key (unchanged) | `tidedb-node/tests/scan.rs::short_replica_answer_hides_no_key` |
+| Scan at local quorum with a region down | `tidedb-node/tests/regions.rs::local_quorum_keeps_working_without_the_other_region` |
+| Rendered topology settings | `scripts/check-chart.sh` ("zones and regions from node labels") |
+| Pods take their node's zone | `scripts/k8s-e2e.sh` step 3 (`scripts/vm-check k8s`, CI) |

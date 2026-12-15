@@ -7,6 +7,24 @@ and the project uses [semantic versioning](https://semver.org/).
 
 ### Added
 
+- **Several regions.** `--region` (`TIDEDB_REGION`) names a node's region (a data centre or cloud
+  region; zones are places inside it), stored in `node.json` like the zone.
+  `--replication-factor` takes a number (copies in each region; without regions, as before) or a
+  list such as `eu-west=3,us-east=2`; each region's copies are chosen by the zone walk among its
+  own nodes, so a cluster without regions keeps its placement. A joining node with another
+  setting is refused. With a list, a node without a region or in a region not listed refuses to
+  start.
+- **`local_quorum`.** A consistency level for reads, writes, deletes, scans and loads that waits
+  for a majority of the key's copies in the coordinator's region only. Writes still go to every
+  copy; hints and repair bring them to regions that missed them. `GET /v1/cluster` gives each
+  member's `region` and the `replication` setting; `tidedb cluster status` shows a `REGION`
+  column.
+- **Helm chart:** `topology.fromNodeLabels` sets each node's zone and region from its
+  Kubernetes node's `topology.kubernetes.io/zone` and `topology.kubernetes.io/region` labels
+  (copied onto pods by Kubernetes 1.35 and later, read through the downward API) and spreads the
+  pods across zones.
+- A node warns, at most once a minute, when it hears from a 0.2 node while zones or regions are
+  in use, and logs at debug level an added message field it could not decode.
 - **Zone-aware replicas.** `--zone` (`TIDEDB_ZONE`) names a node's rack or availability zone,
   and each key's copies go to different zones first: with replication factor 3 and three zones,
   one copy per zone, so losing a zone keeps every key readable and writable at `quorum`. Nodes

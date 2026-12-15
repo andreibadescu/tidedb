@@ -338,11 +338,33 @@ many keys at once without streaming them.
 
 **Zones in gossip, without breaking older nodes.** Node-to-node messages are postcard: fields
 written one after the other, without names. A new field in the middle of a member's entry would
-make the message unreadable for a node of version 0.2 during a rolling upgrade. So the zones
-travel in one list at the very end of each gossip and join message (`zones[i]` belongs to the
-i-th member). A 0.2 node stops reading before it; a message from a 0.2 node simply ends earlier,
-which reads as "no zones". A node keeps a member's zone once it knows it, so a newer heartbeat
-relayed by a 0.2 node cannot erase it.
+make the message unreadable for a node of version 0.2 during a rolling upgrade. So the zones (and
+regions, below) travel in one list at the very end of each gossip and join message
+(`locations[i]` belongs to the i-th member). A 0.2 node stops reading before it; a message from
+a 0.2 node simply ends earlier, which reads as "no zones". A node keeps a member's zone once it
+knows it, so a newer heartbeat relayed by a 0.2 node cannot erase it.
+
+**Regions: a full set of copies in each place.** A region is a place far from the others (a
+data centre, a cloud region), with its own zones. Each region gets its own number of copies:
+`--replication-factor 3` means three in every region, `eu=3,us=2` three in `eu`, two in `us` and
+none elsewhere. The walk above runs once per region, looking only at that region's nodes:
+
+```text
+  ring (clockwise from the key):  A(eu,a)  B(us,a)  C(eu,a)  D(eu,b)  E(us,b)  F(eu,c)
+  replication eu=3,us=2:          eu: A, D, F (one per zone)   us: B, E
+  replica list:                   A, D, F, B, E   (eu first: its first copy came first)
+```
+
+Each region's copies come together in the list, the regions in the order the walk met their
+first copy, so the first node clockwise stays the primary. A node joining or leaving one region
+never changes which nodes of another region hold a key, and inside its region the zone walk
+moves at most one copy (a property test checks both on random clusters with regions). Nodes
+without a region count as one region, so a cluster without regions places keys exactly as the
+zone walk does. Zones and regions travel together at the end of the gossip and join messages
+(`locations[i] = {zone, region}`), and the join request also carries the replication setting so
+a seed can refuse a node whose setting differs. A message that ends before these fields comes
+from a 0.2 node; while zones or regions are in use, a node warns about that at most once a
+minute, because a 0.2 node places keys without them.
 
 **Trade-off.** More virtual nodes give better balance, but there are more ranges to compare
 during repair, and gossip messages get bigger (each node's tokens are gossiped).
@@ -370,8 +392,9 @@ A node is **its own seed** when `--seeds` is empty or contains its own address. 
 seed answers, it starts a new cluster on its own. A node that is not a seed keeps retrying
 and stays *not ready* until a seed answers.
 
-**Remembering the members.** Each node keeps the members it knows in `members.json` in its data
-directory, rewritten whenever a member joins, leaves, restarts or moves to another address. On
+**Remembering the members.** Each node keeps the members it knows, with their zones and regions,
+in `members.json` in its data directory, rewritten whenever a member joins, leaves, restarts,
+moves to another address or has its zone or region learned. On
 start, before it asks any seed, the node adds those members to its view. This matters most for
 a seed that restarts with no other seed to ask (pod 0 in the Helm chart): without the file it
 would know only itself and, for the seconds until a peer gossips to it, coordinate requests
@@ -460,11 +483,24 @@ coordinator answers.
 | `one` | 1 | lowest latency, highest availability, may read stale data |
 | `quorum` (default) | 2 (a majority) | balanced: tolerates one node down, reads see the latest write |
 | `all` | 3 | every copy confirmed; fails if any replica is down |
+| `local_quorum` | a majority of the copies in the coordinator's region | several regions: never waits for another region |
 
 A write is sent to **every** replica in parallel. The coordinator answers as soon as the
 level is met, while the slower replicas still receive the write in the background. A read
 asks every live replica, answers once enough have replied, and returns the version with the
 highest timestamp.
+
+**`local_quorum` across regions.** With copies in several regions, `quorum` is a majority of
+all of them (4 of 6 with two regions of 3), so every request waits for a second region, tens of
+milliseconds away. `local_quorum` counts only the copies in the coordinator's own region (2 of
+its 3): a write is still sent to every copy everywhere, but the client gets its answer once
+the local majority confirms, and a read asks only the local copies. Two `local_quorum`
+requests coordinated in the same region overlap like `quorum` ones do (R + W > N inside the
+region), so they read each other's writes; a reader in another region may see an older value
+until the write arrives there, through the write itself, hints (if that region was unreachable)
+or repair, which compares every copy of a range regardless of region. Losing a whole region
+leaves `local_quorum` working in the others; `quorum` then works only if the remaining regions
+hold a majority of the copies.
 
 ### Why `quorum` + `quorum` reads your writes (R + W > N)
 
