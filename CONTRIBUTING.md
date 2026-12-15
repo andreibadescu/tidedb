@@ -23,6 +23,7 @@ scripts/dev                              # a shell; then scripts/cluster.sh up f
 | `deploy/compose/` | `scripts/vm-check compose` (the compose check in a disposable test VM) |
 | `deploy/helm/` or Kubernetes behaviour | `scripts/vm-check k8s` (the kind end-to-end test in a disposable test VM); for TLS and authentication, `scripts/vm-check k8s-secure` |
 | TLS (`tls.rs`, `http.rs`, `transport.rs`, the CLI's TLS) | `scripts/dev cargo test -p tidedb-node --test tls` and `-p tidedb-cli`; images: `scripts/check-image.sh` step 5 |
+| Authentication (`auth.rs`, the CLI's tokens) | `scripts/dev cargo test -p tidedb-node --test auth --test process` and `-p tidedb-cli` |
 | Replication, membership or repair | `scripts/dev cargo test -p tidedb-node --test chaos -- --ignored` |
 
 CI runs all of this on every pull request (see `.github/workflows/ci.yml`).

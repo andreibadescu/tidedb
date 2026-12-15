@@ -17,6 +17,6 @@
 
 ## 4. Documentation
 
-- [ ] 4.1 Update docs/operations.md (setting, how authentication works, token setup and rotation runbook, key permissions), docs/architecture.md, docs/deployment.md (chart values, metrics, kind test), docs/testing.md (scenario map), README, SECURITY.md, CONTRIBUTING.md and CHANGELOG.md
+- [x] 4.1 Update docs/operations.md (setting, how authentication works, token setup and rotation runbook, key permissions), docs/architecture.md, docs/deployment.md (chart values, metrics, kind test), docs/testing.md (scenario map), README, SECURITY.md, CONTRIBUTING.md and CHANGELOG.md
 
 ## Evidence

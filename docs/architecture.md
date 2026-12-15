@@ -44,6 +44,7 @@ to them.
 | Hinted handoff | What happens to writes for a node that is down? | [Hinted handoff](#hinted-handoff) |
 | Anti-entropy | How do copies that drifted apart get fixed? | [Anti-entropy](#anti-entropy-repair) |
 | TLS | Who may talk to a node, and who can read the traffic? | [TLS](#tls-encryption-and-who-may-join) |
+| Authentication | Which clients may read, write or run admin operations? | [Authentication](#authentication-who-may-do-what) |
 
 The code follows the same split:
 
@@ -645,3 +646,44 @@ Code: `crates/tidedb-node/src/tls.rs` (certificates and configurations),
 `crates/tidedb-node/src/http.rs` (handshakes in the serve loop),
 `crates/tidedb-node/src/transport.rs` (calls to peers), `crates/tidedb-cli/src/certs.rs`
 (`tidedb certs`).
+
+## Authentication: who may do what
+
+TLS proves to a client that it talks to a real node, and lets only cluster members use the peer
+API. It does not say which *clients* may use the client API. **Authentication** answers "who is
+calling?" and **authorization** answers "may they do this?". TideDB answers both with bearer
+tokens: a client sends a long random secret in the header `Authorization: Bearer <token>`, and
+the node looks it up in its token file (`--auth-tokens`), which gives the token a name and a
+role (`monitor`, `read`, `write` or `admin`, each allowing what the one before allows).
+
+How a request is checked: an axum middleware layer wraps every route of the client API and runs
+before the handler. It takes the route the request matched (for example `/v1/kv/{key}`, not the
+raw path, so odd spellings of a path cannot slip past) and the method, and looks up the role
+needed: none for the health probes, `monitor` for metrics and cluster status, `read` for `GET`
+of a key, `write` for `PUT` and `DELETE`, `admin` for anything else, including any endpoint
+added later and not yet listed (a new endpoint is never open by mistake). Requests that match no
+route need a token of any role. A refused request gets `401` or `403` and never reaches the data.
+
+Some decisions and their trade-offs:
+
+- **The node stores hashes, not tokens.** The token file holds the SHA-256 of each token, so a
+  leaked copy of the file lets nobody in. Passwords need deliberately slow hashes because
+  people pick guessable ones; tokens are 256 random bits, which nobody can find from their hash,
+  so a fast hash is enough and checking a request costs about a microsecond.
+- **Lookup instead of comparison.** The node hashes the token it received and looks the hash up
+  in a map. Comparing secrets byte by byte can leak, through response times, how many leading
+  bytes of a guess were right; with a hash lookup an attacker cannot steer a guess's hash toward
+  a stored one, so timing reveals nothing useful.
+- **Ordered roles.** Four roles in a line cover the real users (monitoring, readers,
+  applications, operators) and make a check one comparison. Per-key permissions are not
+  supported.
+- **Reload without a restart.** The node re-reads the token file every 2 seconds when it
+  changes, so a leaked token is revoked in seconds. A broken file is ignored rather than
+  applied: failing open would let everyone in, and failing closed would stop the cluster for a
+  typo. `tidedb_auth_token_file_valid` shows when that happens.
+- **Tokens instead of client certificates or signed tokens.** Client certificates would need
+  revocation lists to withdraw one, and signed tokens (JWT) need key management, expiry and a
+  login service. A file of hashed tokens is simple to inspect, change and revoke.
+
+Code: `crates/tidedb-node/src/auth.rs` (token file, roles, middleware, reload),
+`crates/tidedb-cli/src/token.rs` (`tidedb token create`).

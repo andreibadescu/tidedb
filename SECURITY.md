@@ -2,26 +2,35 @@
 
 ## Status
 
-TideDB is a learning and portfolio project, not a production database. In particular it has
-**no authentication of clients**: anyone who can reach a node's client port (7070) can read,
-write and run admin operations. Authentication is the next item on the roadmap.
+TideDB is a learning and portfolio project, not a production database. Its protections are off
+by default, so a node started without options accepts anyone who can reach its ports. The
+defaults bind to `127.0.0.1`.
 
-TLS is available and off by default (`--tls`, see
-[docs/operations.md](docs/operations.md#tls)):
+TLS (`--tls`, see [docs/operations.md](docs/operations.md#tls)):
 
 - `--tls client` serves the client API over HTTPS, so client traffic is encrypted and clients
   can check they reach a real node.
 - `--tls peer` makes the node-to-node API mutual TLS: only nodes with a certificate from the
   cluster's CA can join, replicate or repair, and a node checks that a peer's certificate
   names the address it dialled. Without it, anyone who can reach the peer port (7071) can act
-  as a node.
+  as a node. The node refuses a private key file that other users can read.
 - `--tls all` does both; the Helm chart's `tls.enabled` uses it.
 
-Run TideDB only on trusted networks, with `--tls all` wherever the network is shared. The
-defaults bind to `127.0.0.1`; the Helm chart's optional NetworkPolicy restricts the peer port to
-TideDB pods, and the compose demo (plain HTTP) publishes ports on `127.0.0.1` only. The chart's
-generated CA key is stored in a Kubernetes Secret, readable by anyone who can read Secrets in
-the namespace; use `tls.existingSecret` with your own CA for anything that matters.
+Authentication (`--auth-tokens`, see
+[docs/operations.md](docs/operations.md#authentication)): every client request except the
+health probes needs a bearer token whose role (`monitor`, `read`, `write`, `admin`) allows it.
+The node stores only SHA-256 hashes of the tokens and re-reads the token file when it changes, so
+a leaked token is revoked without a restart. The Helm chart's `auth.enabled` uses it. Tokens
+travel in request headers, so use authentication together with `--tls all`; a node warns at
+startup when it is not.
+
+Known limits: no per-key permissions, tokens do not expire on their own, failed attempts are
+counted and logged but not rate-limited, there are no certificate revocation lists
+(certificates are replaced by restarting nodes), and the docker compose demo runs without TLS or
+authentication (it publishes ports on `127.0.0.1` only). The Helm chart's generated CA key and
+tokens are stored in Kubernetes Secrets, readable by anyone who can read Secrets in the
+namespace; use `tls.existingSecret` and `auth.existingSecret` for anything that matters. The
+chart's optional NetworkPolicy restricts the peer port to TideDB pods.
 
 What the project does to stay safe within that scope: the container runs as non-root with a
 read-only root filesystem, images are scanned with Trivy in CI (the build fails on fixable

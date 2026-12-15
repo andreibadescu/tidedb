@@ -138,8 +138,8 @@ Main values (see `values.yaml` for all): `replicaCount`, `image.*`, `cluster.rep
 `networkPolicy.*`, `serviceMonitor.*`, `prometheusRule.*` and `grafanaDashboard.*`.
 
 `scripts/check-chart.sh` (part of `./check` and CI) renders the chart with every optional
-feature, with TLS and a generated Secret, and with TLS and an existing Secret, and checks that
-the settings reach the manifests.
+feature, with TLS and with authentication (each with a generated and with an existing Secret),
+and with both together, and checks that the settings reach the manifests.
 
 ### TLS
 
@@ -172,6 +172,50 @@ What else changes with TLS:
 Switching an existing release to TLS restarts every pod with the new setting; since nodes with
 and without TLS cannot talk to each other, expect the cluster to be unavailable until the
 rollout finishes (or delete the pods together).
+
+### Authentication
+
+```bash
+helm install tidedb deploy/helm/tidedb --set tls.enabled=true --set auth.enabled=true
+kubectl get secret tidedb-auth -o jsonpath='{.data.admin-token}' | base64 -d > admin.token
+chmod 600 admin.token
+TIDEDB_TOKEN_FILE=admin.token tidedb --node https://localhost:7070 --ca-cert tidedb-ca.crt cluster status
+```
+
+`auth.enabled=true` requires a token for every client request except the probes (see
+[Authentication in operations.md](operations.md#authentication)). It mounts a Secret read-only
+at `/etc/tidedb/auth`, readable only by the TideDB group, and sets
+`TIDEDB_AUTH_TOKENS=/etc/tidedb/auth/tokens`. Use it together with `tls.enabled`, or the tokens
+travel in plain text.
+
+| Value | Meaning |
+|---|---|
+| `auth.existingSecret` | Name of a Secret you provide, with `tokens` (the token file), `admin-token` (used inside the pods) and, for the ServiceMonitor, `monitor-token`. |
+| empty (default) | The chart creates `<fullname>-auth` with an `admin` and a `monitor` token (`tdb_` and 48 random letters and digits) and a token file with their hashes. Like the TLS Secret it is created once, reused as it is on upgrades (including tokens you added) and kept on uninstall. |
+
+What else changes with authentication:
+
+- The pods get `TIDEDB_TOKEN_FILE=/etc/tidedb/auth/admin-token`, so `kubectl exec ... tidedb ...`
+  and `scripts/k8s-scale-down.sh` work unchanged. Anyone who can exec into a pod can therefore
+  use the admin token, as they could read the data files anyway.
+- The `helm test` pod mounts only `admin-token`.
+- The ServiceMonitor sends the monitor token (`authorization`, type `Bearer`, from
+  `monitor-token`). Annotation-based scrapers (`metrics.podAnnotations`) must be given a monitor
+  token in their own scrape configuration.
+
+To add a token for an application, create it with `tidedb token create` and append its line to
+the Secret's token file:
+
+```bash
+kubectl get secret tidedb-auth -o jsonpath='{.data.tokens}' | base64 -d > tokens
+tidedb token create --name app --role write --out app.token >> tokens
+kubectl patch secret tidedb-auth --type merge -p "{\"data\":{\"tokens\":\"$(base64 < tokens | tr -d '\n')\"}}"
+rm tokens
+```
+
+The Secret is mounted as a whole directory, so the kubelet refreshes the file in the pods
+(usually within a minute or two) and the nodes pick up the change without a restart; revoking a
+token works the same way, by deleting its line. The kind test checks this.
 
 ### Upgrades
 
@@ -294,6 +338,8 @@ Every node serves `GET /metrics` on its client port, in the Prometheus text form
 | `tidedb_gossip_rounds_total` | counter | | gossip rounds |
 | `tidedb_clock_drift_warnings_total` | counter | | received timestamps further ahead than `--max-clock-drift-ms` |
 | `tidedb_tls_handshake_failures_total` | counter | `api` (client/peer) | failed or timed-out TLS handshakes; only for APIs that use TLS (0 until the first failure) |
+| `tidedb_auth_failures_total` | counter | `reason` (missing/invalid/forbidden) | client requests refused by authentication; only with `--auth-tokens` |
+| `tidedb_auth_token_file_valid` | gauge | | 1 while the latest token file is in use, 0 while a changed file that could not be loaded is ignored; only with `--auth-tokens` |
 | `tidedb_cluster_members` | gauge | `status` (up/down/joining/leaving/left) | members by status, as this node sees them |
 | `tidedb_ring_share_ratio` | gauge | | share of the ring this node is primary for (0–1) |
 | `tidedb_ready` | gauge | | 1 when ready to serve |

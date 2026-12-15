@@ -15,11 +15,23 @@ and the project uses [semantic versioning](https://semver.org/).
   CA and node certificates.
 - **Helm chart:** `tls.enabled`, with a generated (kept across upgrades) or existing Secret;
   probes, `helm test` and the ServiceMonitor switch to HTTPS.
+- **Authentication:** `--auth-tokens FILE` requires a bearer token with a role (`monitor`,
+  `read`, `write`, `admin`) for every client request except the health probes; `401` and `403`
+  answers, `tidedb_auth_failures_total{reason}` and `tidedb_auth_token_file_valid`. The node
+  keeps only token hashes and re-reads the file when it changes.
+- **CLI:** tokens from `TIDEDB_TOKEN` or `--token-file`, `tidedb token create` and
+  `tidedb metrics`.
+- **Helm chart:** `auth.enabled`, with a generated (kept across upgrades) or existing token
+  Secret; the CLI in the pods, `helm test` and the ServiceMonitor use its tokens.
 
 ### Changed
 
 - The image's health check uses `TIDEDB_NODE` (default `127.0.0.1:7070`), so it also works with
   TLS. The image build compiles the C parts of the ring cryptography library for the target.
+- The node refuses a `--tls-key` file that other users can read (a key owned by root may be
+  readable by its group, as in a Kubernetes Secret volume).
+- `scripts/vm-check k8s-secure` (TLS and authentication) replaces `k8s-tls`, and the second CI
+  kind job runs with TLS and authentication.
 
 ## [0.1.1] - 2026-12-14
 

@@ -44,6 +44,9 @@ temporarily broken on purpose (a "mutation") to confirm the test fails, then res
 | A joining node has its data before serving reads | skip streaming during the join | `a_new_node_streams_its_data...` fails (788 keys missing) |
 | Repair never re-sends data to former owners | remove the ownership filter | `repair_never_pushes_keys_to_a_node_that_does_not_replicate_them` fails |
 | Only nodes with a certificate from the cluster's CA reach the peer API | accept peer connections without a client certificate | `peer_api_refuses_a_client_without_a_certificate` fails |
+| A token can only do what its role allows | the role check never refuses a known token | `roles_limit_what_a_token_can_do` fails ("monitor get should be refused") |
+| A TLS key readable by the group is refused | the permission check looks only at other users' bits | `key_permission_rule`, `a_key_other_users_can_read_is_refused` and the process test fail (the node starts with a `0640` key) |
+| `tidedb certs --days` stays between 1 and 36500 | the bounds widened to 0 to 36501 | `certificate_validity_must_be_between_1_and_36500_days` fails at `--days 0` |
 
 Two of these checks found real problems in the tests themselves (the first property test
 version could not reach the purge path, and the clock-skew harness was not passing the
@@ -287,3 +290,47 @@ These come from the `add-tls` change. The cluster tests use certificates from a 
 |---|---|
 | Delete leaves no disk behind | `scripts/vm delete` after a `scripts/vm-check` run, then `limactl disk ls` (with `LIMA_HOME=~/.colima/_lima`) has no `colima-tidedb-test` |
 | Held lock costs no build | `scripts/vm-check k8s` with `TIDEDB_TEST_VM_LOCK` pointing at a lock owned by another project exits 1 before the image build |
+
+## Authentication scenarios
+
+These come from the `add-authentication` change. Tests write token files with the hashes of
+known test tokens (`tidedb_node::auth::hash_field`); the CLI tests also use `tidedb token create`.
+
+### client-authentication
+
+| Scenario | Test |
+|---|---|
+| Open without a token file | `tidedb-node/tests/auth.rs::open_without_a_token_file` |
+| Invalid token file rejected | `tidedb-node/tests/process.rs::invalid_token_file_stops_the_node_before_it_listens`, `src/auth.rs::bad_lines_are_named_by_number`, `src/auth.rs::load_errors_name_the_file` |
+| Health stays open | `tidedb-node/tests/auth.rs::health_stays_open` |
+| Request without a token refused | `tidedb-node/tests/auth.rs::request_without_a_token_is_refused_and_not_written` |
+| Unknown token refused | `tidedb-node/tests/auth.rs::unknown_token_is_refused` |
+| Authenticated cluster replicates | `tidedb-node/tests/auth.rs::authenticated_cluster_replicates` |
+| Roles limit what a token can do | `tidedb-node/tests/auth.rs::roles_limit_what_a_token_can_do`, `src/auth.rs::each_route_needs_its_role` |
+| Token revoked without a restart | `tidedb-node/tests/auth.rs::token_revoked_without_a_restart`, `src/auth.rs::reload_uses_valid_changes_and_ignores_broken_ones` |
+| Broken token file keeps the previous tokens | `tidedb-node/tests/process.rs::broken_token_file_is_logged_and_the_previous_tokens_keep_working` |
+| Warning without TLS | `tidedb-node/tests/process.rs::auth_without_tls_warns_about_what_stays_unprotected` |
+
+### metrics, cli-client, transport-security, kubernetes-deployment (authentication additions)
+
+| Scenario | Verification |
+|---|---|
+| Authentication metrics exported | `tidedb-node/tests/auth.rs::authentication_metrics_are_exported` |
+| CLI with a token | `tidedb-cli/tests/cli.rs::cli_with_a_token` |
+| Token for a node | `tidedb-cli/tests/cli.rs::token_for_a_node`, `src/token.rs::tokens_are_random_and_hashed_like_sha256sum` |
+| CLI prints metrics | `tidedb-cli/tests/cli.rs::metrics_command_prints_the_exposition` |
+| Validity out of range refused | `tidedb-cli/tests/cli.rs::certificate_validity_must_be_between_1_and_36500_days` |
+| Key readable by other users refused | `tidedb-node/tests/process.rs::tls_key_other_users_can_read_stops_the_node_before_it_listens`, `src/tls.rs::a_key_other_users_can_read_is_refused` |
+| Protected key accepted | `src/tls.rs::key_permission_rule` (root-owned `0440` and `0640`), `src/tls.rs::a_key_other_users_can_read_is_refused` (`0600`, `0400`); on kind the root-owned `0440` key from the Secret volume |
+| Chart renders authentication | `scripts/check-chart.sh` |
+| Existing token Secret used | `scripts/check-chart.sh` |
+| Secure cluster on kind | `scripts/k8s-e2e.sh --tls --auth` (`scripts/vm-check k8s-secure`, CI `e2e` job with TLS and authentication) |
+
+### test-vm (changed: `k8s-secure` replaces `k8s-tls`)
+
+| Scenario | Verification |
+|---|---|
+| Compose check in the VM | `scripts/vm-check all` (its compose part) |
+| Kind end-to-end in the VM | `scripts/vm-check all` (its `k8s` part) |
+| VM deleted after a failure | `scripts/vm-check k8s-secure` in a throw-away copy with recording `scripts/vm` and `docker` stubs whose `vm ssh` fails |
+| Held lock costs no build | `scripts/vm-check k8s` with `TIDEDB_TEST_VM_LOCK` pointing at a lock owned by another project |

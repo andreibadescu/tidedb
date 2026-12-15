@@ -29,8 +29,8 @@ Every node runs the same binary and none is in charge. Kill any node and the clu
 accepting reads and writes. When the node returns, the others catch it up automatically.
 
 > **Status:** a learning and portfolio project that implements the real techniques end to end,
-> with tests that crash and partition nodes. It is not meant for production: traffic can be
-> encrypted with TLS, but there is no authentication of clients yet (see [SECURITY.md](SECURITY.md)).
+> with tests that crash and partition nodes. It is not meant for production, though traffic can
+> be encrypted with TLS and clients authenticated with tokens (see [SECURITY.md](SECURITY.md)).
 
 ## Highlights
 
@@ -44,6 +44,7 @@ accepting reads and writes. When the node returns, the others catch it up automa
 | Self-healing | **Hinted handoff**, **read repair**, **Merkle-tree anti-entropy** that sends only differing buckets | [hints](docs/architecture.md#hinted-handoff), [repair](docs/architecture.md#anti-entropy-repair) |
 | Topology | New nodes **stream their data before serving reads**; **decommission** hands data over; dead nodes can be removed | [topology](docs/architecture.md#topology-changes) |
 | Operations | Config by flags or `TIDEDB_*` env vars, **JSON logs**, liveness/readiness probes, graceful drain on SIGTERM, **Prometheus metrics** | [operations](docs/operations.md) |
+| Security | **TLS** for clients and **mutual TLS** between nodes; **token authentication** with roles (monitor, read, write, admin), stored as hashes and revocable without a restart | [TLS](docs/operations.md#tls), [authentication](docs/operations.md#authentication) |
 | Deployment | **Docker image** (non-root, read-only, scanned), **docker compose** stack with **Prometheus alerts and a Grafana dashboard**, **Helm chart** (StatefulSet, PDB, NetworkPolicy, probes) tested end-to-end on **kind**, safe scale-in | [deployment](docs/deployment.md) |
 | CI/CD | **GitHub Actions**: gates, Trivy scan, kind e2e, GHCR publishing with SBOM/provenance, nightly chaos; SHA-pinned actions | [CI/CD](docs/deployment.md#cicd) |
 | Testing | Unit tests, a **model-based property test** of the storage engine, multi-node cluster tests that crash, partition and restart nodes, a **chaos test** | [testing](docs/testing.md) |
@@ -145,7 +146,7 @@ local cluster data.
 ## Command-line client
 
 ```
-tidedb [--node http://127.0.0.1:7070] [--ca-cert ca.crt] <command>
+tidedb [--node http://127.0.0.1:7070] [--ca-cert ca.crt] [--token-file my.token] <command>
 ```
 
 | Command | What it does |
@@ -161,11 +162,15 @@ tidedb [--node http://127.0.0.1:7070] [--ca-cert ca.crt] <command>
 | `tidedb bench [--ops N] [--concurrency C] [--write-ratio R] [--value-size B] [--keys K] [--nodes a,b,c]` | load test with throughput and p50/p95/p99 latency |
 | `tidedb certs ca --out DIR` | create a CA for TLS (`ca.crt`, `ca.key`) |
 | `tidedb certs node --ca DIR --out DIR --name NAME --host H...` | create a node certificate signed by that CA |
+| `tidedb token create --name NAME --role ROLE --out FILE` | create a token for nodes with `--auth-tokens`; prints its token file line |
+| `tidedb metrics` | print the node's Prometheus metrics |
 
 Data commands take `--consistency one|quorum|all` (default `quorum`). The target node can also
 be set with `TIDEDB_NODE`; an `https://` address uses TLS, trusting the system's CA certificates
-plus `--ca-cert` (`TIDEDB_CA_CERT`). Exit codes: `0` success, `1` error (including an
-unreachable node), `2` key not found.
+plus `--ca-cert` (`TIDEDB_CA_CERT`). Nodes started with `--auth-tokens` need a token: from
+`--token-file` (`TIDEDB_TOKEN_FILE`) or `TIDEDB_TOKEN` (see
+[Authentication](docs/operations.md#authentication)). Exit codes: `0` success, `1` error
+(including an unreachable node or a refused token), `2` key not found.
 
 ```bash
 echo -n 'from a file or pipe' | tidedb put notes:1 -
@@ -251,7 +256,6 @@ scripts/vm delete                               # clean up after --keep or an in
 
 ## Roadmap
 
-- Authentication and roles for clients
 - A Kubernetes operator that automates decommissioning on scale-in
 
 ## License

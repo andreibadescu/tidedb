@@ -134,7 +134,11 @@ running cluster, means restarting every node with the new setting (there is no m
 
 At startup the node checks the settings: a mode without its files exits with code 2 and names
 the missing flag; a file that cannot be read or parsed, or a key that does not match the
-certificate, stops the node before it listens, naming the file. Failed handshakes are logged at
+certificate, stops the node before it listens, naming the file. So does a key file that other
+users can read: only its owner may have access (mode `600` or `400`), except that a key owned by
+root may also be readable by its group (`640` or `440`), which is how Kubernetes mounts Secret
+files. PostgreSQL applies the same rule to its server key. The error shows the mode; fix it
+with `chmod 600 node.key` (or, for a Kubernetes Secret volume, `defaultMode: 0440`). Failed handshakes are logged at
 debug level (scanners and plain HTTP on an exposed port are normal) and counted in
 `tidedb_tls_handshake_failures_total{api="client"|"peer"}`. A peer counter that keeps rising
 means a node with the wrong CA or an expired certificate is trying to reach the cluster; run
@@ -154,6 +158,111 @@ To replace the CA itself, nodes must trust both CAs during the switch: put the o
 CA certificate in one `--tls-ca` file and restart every node; then give every node a
 certificate from the new CA and restart them again; finally remove the old CA from the file and
 restart once more. Clients need the new CA in `--ca-cert` before the second step.
+
+## Authentication
+
+Without authentication, anyone who can reach a node's client port can read and write every key
+and run the admin operations. `--auth-tokens FILE` turns authentication on: every request to the
+client API, except the health probes, must then carry a **token**, a long random secret, in the
+standard header `Authorization: Bearer <token>`. Each token has a **role** that limits what it
+may do. The peer API is not affected; mutual TLS (`--tls peer`) decides who may act as a node.
+
+| Role | Allows |
+|---|---|
+| `monitor` | `GET /metrics` and `GET /v1/cluster` (Prometheus, dashboards) |
+| `read` | the above, plus reading keys |
+| `write` | the above, plus writing and deleting keys (applications) |
+| `admin` | everything, including repair, cleanup, decommission and remove (operators) |
+
+`/health/live` and `/health/ready` stay open, so probes and the container health check need no
+token; they only say "live" or "ready".
+
+### The token file
+
+```
+# NAME       ROLE     SHA-256 OF THE TOKEN
+app          write    sha256:3b4f0c...   (64 lowercase hex digits)
+prometheus   monitor  sha256:9a0c71...
+ops          admin    sha256:51d2e8...
+```
+
+One token per line: a name (1 to 64 letters, digits, `.`, `_` or `-`, shown in logs), a role,
+and `sha256:` followed by the SHA-256 of the token. Blank lines and lines starting with `#` are
+ignored. The file holds only hashes, so a copy of it does not let anyone in, but it decides who
+may do what: keep it writable only by the operator.
+
+A file that cannot be read, has a bad line, repeats a name or a hash, or lists no tokens stops
+the node at startup, naming the file and the line.
+
+**Changes take effect without a restart.** The node checks the file every 2 seconds. A changed,
+valid file replaces the tokens at once (logged as `token file reloaded`). A changed file that
+cannot be read or parsed is logged once as an error and ignored: the previous tokens stay in
+effect until the file is fixed, and `tidedb_auth_token_file_valid` drops to 0 (alert on it, so a
+revocation that did not take effect is noticed). Replace the file atomically, by writing a new
+file and renaming it over the old one, so the node never reads half of it.
+
+### Set up authentication
+
+`tidedb token create` makes a token (`tdb_` and 64 hex digits, 256 random bits), writes it to a
+file only you can read (mode `600`, never overwritten), and prints the line for the token file,
+never the token itself:
+
+```bash
+tidedb token create --name ops --role admin --out ops.token >> tokens
+tidedb token create --name app --role write --out app.token >> tokens
+tidedb token create --name prometheus --role monitor --out prometheus.token >> tokens
+tidedb-server --auth-tokens tokens --tls all ...      # the same file on every node
+```
+
+Tokens made with other tools work too: the line is the name, the role and the token's SHA-256
+(`printf %s "$TOKEN" | sha256sum`). Use long random tokens; a short one can be guessed.
+
+The CLI sends the token from the file named by `--token-file` (`TIDEDB_TOKEN_FILE`) or from
+`TIDEDB_TOKEN`; giving both is an error. There is no `--token` flag, because command lines are
+visible to other users of the machine and end up in shell history.
+
+```bash
+export TIDEDB_TOKEN_FILE=ops.token
+tidedb cluster status
+TIDEDB_TOKEN_FILE=app.token tidedb put user:42 '{"name":"Ada"}'
+tidedb --token-file prometheus.token metrics       # /metrics with a token
+```
+
+Applications send the header themselves, for example `curl -H "Authorization: Bearer $(cat
+app.token)" https://node-1:7070/v1/kv/user:42`. Prometheus reads it from a file with
+`authorization: { credentials_file: prometheus.token }` in the scrape config.
+
+**Use it with TLS.** Tokens travel in the request headers: without `--tls client` (or `all`)
+anyone on the network path can copy them, and without `--tls peer` anything that reaches the
+peer port can still read and write replicas as if it were a node. A node with `--auth-tokens`
+and a `--tls` mode other than `all` logs a warning at startup naming what is unprotected.
+
+### Refused requests
+
+| Situation | Answer |
+|---|---|
+| no `Authorization: Bearer` header | `401`, code `unauthorized`, "missing bearer token", header `WWW-Authenticate: Bearer realm="tidedb"` |
+| a token whose hash is not in the file | `401`, code `unauthorized`, "invalid token" |
+| a known token with too low a role | `403`, code `forbidden`, naming the token, its role and the role needed |
+
+Unknown endpoints need a token too before they answer `404`. Refused requests never reach the
+data and are counted in `tidedb_auth_failures_total{reason="missing"|"invalid"|"forbidden"}`
+instead of `tidedb_requests_total`. `401`s are logged at debug level (noise on an exposed port);
+`403`s at info with the token's name, and every admin operation is logged at info with the name
+of the token that ran it. The CLI turns a `401` into a hint: "set TIDEDB_TOKEN or --token-file"
+without a token, "the node did not accept the token" with one.
+
+### Runbook: add, revoke or rotate tokens
+
+- **Add:** append the line from `tidedb token create` to the token file on every node (or to the
+  Kubernetes Secret, see [deployment.md](deployment.md#authentication)). Nodes accept it within
+  2 seconds.
+- **Revoke** (a token leaked, a person left): delete its line on every node. Requests with it
+  get `401` within 2 seconds; check `tidedb_auth_token_file_valid` is 1 on every node.
+- **Rotate:** add a line for the new token, move the clients to it, then delete the old line.
+  Tokens do not expire on their own.
+- **Lost admin token:** the file holds only hashes, so the old token cannot be recovered. Create
+  a new one and add its line; that needs write access to the file, not the old token.
 
 ## Data directory
 
