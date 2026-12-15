@@ -69,8 +69,7 @@ emulation, so a multi-arch build takes about the same time as a single one. The 
 published release was amd64-only and could not be pulled on an arm64 Mac, which is how this
 was found.
 
-**Size:** 113 MB unpacked (Debian slim is most of it), 45 MB compressed. The two binaries
-together are 7.8 MB.
+**Size:** 116 MB unpacked (Debian slim is most of it; 113 MB before TLS).
 
 **Checks run on 2026-12-14:**
 
