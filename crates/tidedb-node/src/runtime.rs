@@ -19,6 +19,7 @@ use crate::config::{Config, WalSync};
 use crate::identity::Identity;
 use crate::metrics::Metrics;
 use crate::node::{Node, NodeParts};
+use crate::tls::NodeTls;
 use crate::transport::Transport;
 use crate::{api, http, logging, peer_api};
 
@@ -62,26 +63,31 @@ pub struct StartOptions {
     pub before_recovery: Option<oneshot::Receiver<()>>,
     /// Wall clock for the HLC and tombstone ageing.
     pub clock: Option<Arc<dyn Clock>>,
-    /// Peer client to use (tests pre-configure simulated partitions on it).
+    /// Peer client to use (tests pre-configure simulated partitions on it) [default: one
+    /// built from the TLS settings].
     pub transport: Option<Arc<Transport>>,
 }
 
-/// A configuration with its identity loaded: enough to set up logging before starting.
+/// A configuration with its identity and TLS files loaded: enough to set up logging before
+/// starting.
 pub struct Prepared {
     pub config: Config,
     pub identity: Identity,
     pub previous_last_seen_ms: Option<u64>,
+    pub tls: NodeTls,
 }
 
-/// Validates the configuration and loads (or creates) the node identity.
+/// Validates the configuration, reads the TLS files and loads (or creates) the node identity.
 pub fn prepare(config: Config) -> anyhow::Result<Prepared> {
     config.validate().map_err(anyhow::Error::msg)?;
+    let tls = NodeTls::load(&config)?;
     let loaded =
         Identity::load_or_create(&config.data_dir, &config.cluster_name, SystemClock.now_ms())?;
     Ok(Prepared {
         config,
         identity: loaded.identity,
         previous_last_seen_ms: loaded.previous_last_seen_ms,
+        tls,
     })
 }
 
@@ -108,12 +114,19 @@ impl RunningNode {
 
     /// Binds the listeners, starts serving, and starts recovery and joining in the background.
     /// Use [`RunningNode::wait_started`] to wait until the node is ready (or failed).
-    pub async fn start_prepared(prepared: Prepared, opts: StartOptions) -> anyhow::Result<Self> {
+    pub async fn start_prepared(
+        prepared: Prepared,
+        mut opts: StartOptions,
+    ) -> anyhow::Result<Self> {
         let Prepared {
             config,
             identity,
             previous_last_seen_ms,
+            tls,
         } = prepared;
+        if opts.transport.is_none() {
+            opts.transport = Some(Arc::new(Transport::with_tls(tls.peer_client.clone())));
+        }
         let span = tracing::info_span!("node", id = logging::short(&identity.node_id.to_string()));
         let client_listener = TcpListener::bind(&config.listen)
             .await
@@ -146,11 +159,22 @@ impl RunningNode {
             decommissioned: AtomicBool::new(false),
             exit: CancellationToken::new(),
         });
+        let tls_server = |acceptor: Option<tokio_rustls::TlsAcceptor>, api: &'static str| {
+            acceptor.map(|acceptor| {
+                shared.metrics.tls_handshake_failures.touch(&[api]);
+                http::TlsServer {
+                    acceptor,
+                    api,
+                    metrics: shared.metrics.clone(),
+                }
+            })
+        };
         let servers_stop = CancellationToken::new();
         let servers = vec![
             http::serve(
                 client_listener,
                 api::router(shared.clone()),
+                tls_server(tls.client_api, "client"),
                 servers_stop.clone(),
                 config.drain_timeout(),
                 span.clone(),
@@ -158,6 +182,7 @@ impl RunningNode {
             http::serve(
                 peer_listener,
                 peer_api::router(shared.clone()),
+                tls_server(tls.peer_api, "peer"),
                 servers_stop.clone(),
                 config.drain_timeout(),
                 span.clone(),
@@ -169,6 +194,7 @@ impl RunningNode {
                 peer = %peer_addr,
                 advertise = %advertise,
                 cluster = %config.cluster_name,
+                tls = ?config.tls,
                 generation = identity.generation,
                 "TideDB node starting"
             )
@@ -326,7 +352,7 @@ async fn startup(
         storage: Arc::new(storage),
         exit: shared.exit.clone(),
         metrics: shared.metrics.clone(),
-        transport: opts.transport.unwrap_or_else(|| Arc::new(Transport::new())),
+        transport: opts.transport.expect("set by start_prepared"),
     })?;
     if let Some(last) = previous_last_seen_ms {
         node.check_downtime(last);

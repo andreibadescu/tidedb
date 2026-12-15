@@ -107,6 +107,59 @@ async fn invalid_replication_factor_fails_fast() {
 }
 
 #[tokio::test]
+async fn tls_mode_without_its_files_exits_with_code_2() {
+    let dir = tempfile::tempdir().unwrap();
+    let ca = common::certs::TestCa::new();
+    let (cert, key) = ca.node("node", &["127.0.0.1"]);
+    let out = Command::new(BIN)
+        .arg("--data-dir")
+        .arg(dir.path())
+        .args(["--tls", "all", "--tls-cert"])
+        .arg(&cert)
+        .arg("--tls-key")
+        .arg(&key)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--tls-ca"), "{stderr}");
+}
+
+#[tokio::test]
+async fn unreadable_tls_certificate_stops_the_node_before_it_listens() {
+    let dir = tempfile::tempdir().unwrap();
+    let ca = common::certs::TestCa::new();
+    let (_, key) = ca.node("node", &["127.0.0.1"]);
+    let missing = dir.path().join("missing.crt");
+    let not_a_cert = dir.path().join("notes.txt");
+    std::fs::write(&not_a_cert, "not a certificate\n").unwrap();
+    for (cert, name) in [(&missing, "missing.crt"), (&not_a_cert, "notes.txt")] {
+        let (child, port) = spawn(
+            dir.path(),
+            &[
+                "--tls",
+                "client",
+                "--tls-cert",
+                cert.to_str().unwrap(),
+                "--tls-key",
+                key.to_str().unwrap(),
+            ],
+            &[],
+        );
+        let out = child.wait_with_output().unwrap();
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("--tls-cert") && stderr.contains(name),
+            "{stderr}"
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(!stdout.contains("TideDB node starting"), "{stdout}");
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+    }
+}
+
+#[tokio::test]
 async fn wrong_cluster_name_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = start(dir.path(), &["--cluster-name", "prod"]).await;

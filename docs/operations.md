@@ -62,6 +62,10 @@ and exits with code 2 and a message naming the bad setting if one is invalid.
 | `--max-clock-drift-ms` | `TIDEDB_MAX_CLOCK_DRIFT_MS` | `60000` | Warn when a received timestamp is this far ahead of the local clock |
 | `--drain-timeout-ms` | `TIDEDB_DRAIN_TIMEOUT_MS` | `10000` | On shutdown, time to let in-flight requests finish |
 | `--left-retention-secs` | `TIDEDB_LEFT_RETENTION_SECS` | `259200` | How long a removed node is remembered, so stale gossip cannot bring it back |
+| `--tls` | `TIDEDB_TLS` | `off` | Which APIs use TLS: `client` (HTTPS client API), `peer` (mutual TLS between nodes), `all` or `off`. See [TLS](#tls) |
+| `--tls-cert` | `TIDEDB_TLS_CERT` | none | The node's certificate chain, PEM. It must name every address the node is reached by. Required unless `--tls off` |
+| `--tls-key` | `TIDEDB_TLS_KEY` | none | The private key for --tls-cert, PEM. Required unless `--tls off` |
+| `--tls-ca` | `TIDEDB_TLS_CA` | none | CA certificate(s) that sign the cluster's node certificates, PEM. Required for `--tls peer` and `all` |
 | `--log-format` | `TIDEDB_LOG_FORMAT` | `text` | Log format |
 | `--log-level` | `TIDEDB_LOG_LEVEL` | $RUST_LOG, else info | Log level or filter, e.g. `info` or `tidedb_node=debug` |
 | `--unsafe-no-fsync` | `TIDEDB_UNSAFE_NO_FSYNC` | off | UNSAFE: never fsync. A power loss or OS crash loses data. For tests and throwaway clusters only |

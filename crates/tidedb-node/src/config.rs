@@ -14,6 +14,38 @@ pub enum WalSync {
     Interval,
 }
 
+/// Which APIs are served over TLS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum TlsMode {
+    /// Plain HTTP on both APIs.
+    Off,
+    /// HTTPS on the client API; the peer API stays plain.
+    Client,
+    /// Mutual TLS on the peer API; the client API stays plain.
+    Peer,
+    /// HTTPS on the client API and mutual TLS on the peer API.
+    All,
+}
+
+impl TlsMode {
+    /// True if the client API uses HTTPS.
+    pub fn client(self) -> bool {
+        matches!(self, TlsMode::Client | TlsMode::All)
+    }
+    /// True if the peer API uses mutual TLS.
+    pub fn peer(self) -> bool {
+        matches!(self, TlsMode::Peer | TlsMode::All)
+    }
+    fn name(self) -> &'static str {
+        match self {
+            TlsMode::Off => "off",
+            TlsMode::Client => "client",
+            TlsMode::Peer => "peer",
+            TlsMode::All => "all",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum LogFormat {
     Text,
@@ -130,6 +162,22 @@ pub struct Config {
     #[arg(long, env = "TIDEDB_LEFT_RETENTION_SECS", default_value_t = 3 * 24 * 3600)]
     pub left_retention_secs: u64,
 
+    /// Which APIs use TLS: the client API (HTTPS), the peer API (mutual TLS between nodes), both or neither.
+    #[arg(long, env = "TIDEDB_TLS", value_enum, default_value_t = TlsMode::Off)]
+    pub tls: TlsMode,
+
+    /// The node's certificate chain, PEM. It must name every address the node is reached by.
+    #[arg(long, env = "TIDEDB_TLS_CERT")]
+    pub tls_cert: Option<PathBuf>,
+
+    /// The private key for --tls-cert, PEM.
+    #[arg(long, env = "TIDEDB_TLS_KEY")]
+    pub tls_key: Option<PathBuf>,
+
+    /// CA certificate(s) that sign the cluster's node certificates, PEM. Required for --tls peer and all.
+    #[arg(long, env = "TIDEDB_TLS_CA")]
+    pub tls_ca: Option<PathBuf>,
+
     /// Log format.
     #[arg(long, env = "TIDEDB_LOG_FORMAT", value_enum, default_value_t = LogFormat::Text)]
     pub log_format: LogFormat,
@@ -227,6 +275,16 @@ impl Config {
                 "must be at least 2",
             );
         }
+        let mode = self.tls;
+        for (name, path, needed) in [
+            ("tls-cert", &self.tls_cert, mode != TlsMode::Off),
+            ("tls-key", &self.tls_key, mode != TlsMode::Off),
+            ("tls-ca", &self.tls_ca, mode.peer()),
+        ] {
+            if needed && path.is_none() {
+                return Err(format!("--{name} is required with --tls {}", mode.name()));
+            }
+        }
         Ok(())
     }
 
@@ -314,5 +372,45 @@ mod tests {
         .validate()
         .unwrap_err();
         assert!(err.contains("failure-timeout-ms"), "{err}");
+    }
+
+    #[test]
+    fn tls_modes_require_their_files() {
+        assert_eq!(Config::with_data_dir("/tmp/x").tls, TlsMode::Off);
+        let err = parse(&["--tls", "client"]).validate().unwrap_err();
+        assert!(err.contains("--tls-cert"), "{err}");
+        let err = parse(&["--tls", "client", "--tls-cert", "c.pem"])
+            .validate()
+            .unwrap_err();
+        assert!(err.contains("--tls-key"), "{err}");
+        parse(&[
+            "--tls",
+            "client",
+            "--tls-cert",
+            "c.pem",
+            "--tls-key",
+            "k.pem",
+        ])
+        .validate()
+        .unwrap();
+        for mode in ["peer", "all"] {
+            let err = parse(&["--tls", mode, "--tls-cert", "c.pem", "--tls-key", "k.pem"])
+                .validate()
+                .unwrap_err();
+            assert!(err.contains("--tls-ca") && err.contains(mode), "{err}");
+        }
+        let c = parse(&[
+            "--tls",
+            "all",
+            "--tls-cert",
+            "c.pem",
+            "--tls-key",
+            "k.pem",
+            "--tls-ca",
+            "ca.pem",
+        ]);
+        c.validate().unwrap();
+        assert!(c.tls.client() && c.tls.peer());
+        assert!(!TlsMode::Peer.client() && !TlsMode::Client.peer());
     }
 }

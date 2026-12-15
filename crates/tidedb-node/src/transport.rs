@@ -20,6 +20,8 @@ pub enum PeerError {
 
 pub struct Transport {
     http: reqwest::Client,
+    /// `https` when calls use mutual TLS, else `http`.
+    scheme: &'static str,
     blocked: RwLock<HashSet<String>>,
 }
 
@@ -30,9 +32,18 @@ impl Default for Transport {
 }
 
 impl Transport {
+    /// Calls peers over plain HTTP.
     pub fn new() -> Self {
+        Self::with_tls(None)
+    }
+
+    /// Calls peers over mutual TLS with `tls` (see [`crate::tls::NodeTls::peer_client`]), or
+    /// over plain HTTP with `None`. With TLS, a peer's certificate must name the host in the
+    /// address dialled (from the seed list or gossip).
+    pub fn with_tls(tls: Option<rustls::ClientConfig>) -> Self {
+        let scheme = if tls.is_some() { "https" } else { "http" };
         let http = reqwest::Client::builder()
-            .tls_backend_preconfigured(crate::tls::plain_client_config())
+            .tls_backend_preconfigured(tls.unwrap_or_else(crate::tls::plain_client_config))
             .pool_idle_timeout(Duration::from_secs(30))
             .tcp_nodelay(true)
             .connect_timeout(Duration::from_secs(1))
@@ -40,6 +51,7 @@ impl Transport {
             .expect("HTTP client builds");
         Self {
             http,
+            scheme,
             blocked: RwLock::new(HashSet::new()),
         }
     }
@@ -61,14 +73,14 @@ impl Transport {
         let body = postcard::to_allocvec(req).expect("messages serialize");
         let send = self
             .http
-            .post(format!("http://{addr}{path}"))
+            .post(format!("{}://{addr}{path}", self.scheme))
             .header("content-type", "application/octet-stream")
             .body(body)
             .send();
         let resp = match tokio::time::timeout(timeout, send).await {
             Err(_) => return Err(PeerError::Timeout(addr.into())),
             Ok(Err(e)) if e.is_timeout() => return Err(PeerError::Timeout(addr.into())),
-            Ok(Err(e)) => return Err(PeerError::Unreachable(addr.into(), e.to_string())),
+            Ok(Err(e)) => return Err(PeerError::Unreachable(addr.into(), error_chain(&e))),
             Ok(Ok(r)) => r,
         };
         let status = resp.status();
@@ -95,4 +107,16 @@ impl Transport {
     pub fn unblock_all(&self) {
         self.blocked.write().unwrap().clear();
     }
+}
+
+/// The error and its causes, so a TLS failure says why (for example a certificate error).
+fn error_chain(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut out = e.to_string();
+    let mut cur = e.source();
+    while let Some(next) = cur {
+        out.push_str(": ");
+        out.push_str(&next.to_string());
+        cur = next.source();
+    }
+    out
 }

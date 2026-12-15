@@ -50,6 +50,14 @@ impl CounterVec {
         let key: Vec<String> = labels.iter().map(|s| s.to_string()).collect();
         self.0.lock().unwrap().get(&key).copied().unwrap_or(0)
     }
+    /// Makes the series for `labels` appear (with value 0) before it is first incremented.
+    pub fn touch(&self, labels: &[&str]) {
+        self.0
+            .lock()
+            .unwrap()
+            .entry(labels.iter().map(|s| s.to_string()).collect())
+            .or_default();
+    }
     fn snapshot(&self) -> Vec<(Vec<String>, u64)> {
         self.0
             .lock()
@@ -130,6 +138,8 @@ pub struct Metrics {
     pub requests: CounterVec,
     pub request_duration: HistogramVec,
     pub replica_requests: CounterVec,
+    /// Failed or timed-out TLS handshakes by API (`client`, `peer`); only APIs that use TLS.
+    pub tls_handshake_failures: CounterVec,
     pub hints_stored: Counter,
     pub hints_delivered: Counter,
     pub hints_dropped: Counter,
@@ -153,6 +163,7 @@ impl Metrics {
             requests: CounterVec::default(),
             request_duration: HistogramVec::new(LATENCY_BUCKETS),
             replica_requests: CounterVec::default(),
+            tls_handshake_failures: CounterVec::default(),
             hints_stored: Counter::default(),
             hints_delivered: Counter::default(),
             hints_dropped: Counter::default(),
@@ -205,6 +216,18 @@ impl Metrics {
             out.sample(
                 "tidedb_replica_requests_total",
                 &[("kind", &l[0]), ("result", &l[1])],
+                v as f64,
+            );
+        }
+        out.family(
+            "tidedb_tls_handshake_failures_total",
+            "counter",
+            "Failed or timed-out TLS handshakes, by API (client or peer). Only APIs that use TLS.",
+        );
+        for (l, v) in self.tls_handshake_failures.snapshot() {
+            out.sample(
+                "tidedb_tls_handshake_failures_total",
+                &[("api", &l[0])],
                 v as f64,
             );
         }
@@ -361,6 +384,16 @@ mod tests {
             text.contains("tidedb_request_duration_seconds_bucket{op=\"get\",le=\"+Inf\"} 1\n")
         );
         assert!(text.contains("tidedb_hints_stored_total 2\n"));
+        assert!(text.contains("# TYPE tidedb_tls_handshake_failures_total counter\n"));
+        assert!(!text.contains("tidedb_tls_handshake_failures_total{"));
+        m.tls_handshake_failures.touch(&["client"]);
+        m.tls_handshake_failures.touch(&["peer"]);
+        m.tls_handshake_failures.inc(&["peer"]);
+        let mut out = Exposition::default();
+        m.render_into(&mut out);
+        let text = out.finish();
+        assert!(text.contains("tidedb_tls_handshake_failures_total{api=\"client\"} 0\n"));
+        assert!(text.contains("tidedb_tls_handshake_failures_total{api=\"peer\"} 1\n"));
     }
 
     #[test]

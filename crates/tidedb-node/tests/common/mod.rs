@@ -97,6 +97,45 @@ impl Client {
         }
     }
 
+    /// An HTTPS client that trusts only the CA certificate(s) in `ca` (PEM).
+    pub fn https(addr: impl std::fmt::Display, ca: &Path) -> Self {
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in tidedb_node::tls::read_certs(ca, "ca").unwrap() {
+            roots.add(cert).unwrap();
+        }
+        let tls = rustls::ClientConfig::builder_with_provider(tidedb_node::tls::provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let http = reqwest::Client::builder()
+            .tls_backend_preconfigured(tls)
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        Self {
+            http,
+            base: format!("https://{addr}"),
+        }
+    }
+
+    /// Like `get_path`, but returns the request error instead of panicking.
+    pub async fn get_path_result(&self, path: &str) -> Result<Resp, String> {
+        let r = self
+            .http
+            .get(format!("{}{path}", self.base))
+            .send()
+            .await
+            .map_err(|e| error_chain(&e))?;
+        let status = r.status().as_u16();
+        let body = r.bytes().await.map_err(|e| error_chain(&e))?.to_vec();
+        Ok(Resp {
+            status,
+            body,
+            timestamp: None,
+        })
+    }
+
     async fn send(&self, req: reqwest::RequestBuilder) -> Resp {
         let r = req.send().await.expect("request failed");
         let status = r.status().as_u16();
@@ -169,4 +208,24 @@ impl Client {
     }
 }
 
+/// The error and its causes, joined.
+pub fn error_chain(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut out = e.to_string();
+    let mut cur = e.source();
+    while let Some(next) = cur {
+        out.push_str(": ");
+        out.push_str(&next.to_string());
+        cur = next.source();
+    }
+    out
+}
+
+/// The value of the sample `series` (name and labels, as written) in a Prometheus scrape.
+pub fn sample(scrape: &str, series: &str) -> Option<f64> {
+    scrape
+        .lines()
+        .find_map(|l| l.strip_prefix(series)?.strip_prefix(' ')?.parse().ok())
+}
+
+pub mod certs;
 pub mod cluster;
