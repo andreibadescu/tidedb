@@ -220,7 +220,8 @@ Nothing is installed on the workstation beyond Git and a Docker engine (Colima o
 `scripts/dev` runs every development command in a container built from `tools/dev/`, with the
 Rust toolchain and every tool pinned by digest or checksum. It runs as a non-root user with no
 Linux capabilities and no network unless `--net` is given; the checkout is writable and its
-`.git` read-only. Commits are made and signed on the workstation.
+`.git` read-only, and the only other mount is the owner's `PREFERENCES.md`, read-only, when
+`starter.preferencesFile` is set. Commits are made and signed on the workstation.
 
 ```bash
 scripts/dev --net cargo fetch --locked          # download crates (the only step that needs network)

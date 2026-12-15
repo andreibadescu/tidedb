@@ -18,33 +18,62 @@ if [ ! -d "$root/.git" ] || [ -L "$root/.git" ]; then
     exit 1
 fi
 
-hash=$(cat "$root/tools/dev/Dockerfile" "$root/tools/dev/fetch.sh" \
-    "$root/tools/dev/node/package.json" "$root/tools/dev/node/package-lock.json" | git hash-object --stdin)
+# On Linux files keep their numeric owner, so the container runs as the calling user to read
+# and write the checkout; macOS file sharing maps ownership, so the image's dev user works.
+# Root is refused: the container must never run as root.
+user=dev
+if [ "$(uname -s)" = Linux ]; then
+    uid=$(id -u)
+    if [ "$uid" = 0 ]; then
+        echo 'Refusing to run the container as root. Run scripts/dev as a regular user.' >&2
+        exit 1
+    fi
+    user=$uid:$(id -g)
+fi
+
+# The owner's preferences file is the only path outside the checkout that is mounted, and only
+# read-only. It must be an absolute path to a regular file named PREFERENCES.md that is not a
+# symbolic link, so a changed Git config cannot expose another file (a key, a token) inside.
+prefs_mount=
+prefs=$(git -C "$root" config --local --get starter.preferencesFile || true)
+if [ -n "$prefs" ]; then
+    case "$prefs" in
+        *,*) echo "Refusing starter.preferencesFile $prefs: the path contains a comma." >&2; exit 1 ;;
+        /*/PREFERENCES.md) ;;
+        *) echo "Refusing starter.preferencesFile $prefs: expected an absolute path to a file named PREFERENCES.md." >&2; exit 1 ;;
+    esac
+fi
+# A configured file that does not exist (yet) is simply not mounted.
+if [ -n "$prefs" ] && { [ -e "$prefs" ] || [ -L "$prefs" ]; }; then
+    real=$(cd -P "$(dirname "$prefs")" && pwd -P)/PREFERENCES.md
+    if [ -L "$prefs" ] || [ ! -f "$prefs" ] || [ -L "$real" ] || [ ! -f "$real" ]; then
+        echo "Refusing starter.preferencesFile $prefs: expected a regular file, not a symbolic link." >&2
+        exit 1
+    fi
+    case "$real" in *,*) echo "Refusing starter.preferencesFile $real: the path contains a comma." >&2; exit 1 ;; esac
+    prefs_mount="type=bind,src=$real,dst=/run/project-starter/PREFERENCES.md,readonly"
+fi
+
+# The tag is a hash of every file in the build context, so any change there rebuilds the image.
+hash=$(cd "$root/tools/dev" && find . -type f ! -name .DS_Store | LC_ALL=C sort |
+    while IFS= read -r f; do printf '%s\n' "$f"; cat "$f"; done | git hash-object --stdin)
 image=tidedb-dev:$(printf '%.12s' "$hash")
 "$root/scripts/disk-check" 10
 if ! docker image inspect "$image" >/dev/null 2>&1; then
     echo "Building $image" >&2
     docker build -q --label change=tidedb/dev -t "$image" "$root/tools/dev" >/dev/null
     # Each dev image is about 2.5 GB; keep only the current one.
-    docker images --filter label=change=tidedb/dev --format '{{.Repository}}:{{.Tag}}' |
-        grep -vx "$image" | xargs -r docker rmi >/dev/null 2>&1 || true
+    for old in $(docker images --filter label=change=tidedb/dev --format '{{.Repository}}:{{.Tag}}'); do
+        [ "$old" = "$image" ] || docker rmi "$old" >/dev/null || echo "Could not remove the superseded image $old." >&2
+    done
 fi
 
-prefs=$(git -C "$root" config --local --get starter.preferencesFile || true)
 set -- --entrypoint /bin/sh "$image" -euc '
 grep -Eq " /workspace/\.git ro(,| )" /proc/self/mountinfo ||
     { echo "Refusing to run without a read-only .git mount." >&2; exit 1; }
 exec "$@"' sh "$@"
-if [ -n "$prefs" ] && [ -f "$prefs" ]; then
-    set -- --mount "type=bind,src=$prefs,dst=/run/project-starter/PREFERENCES.md,readonly" "$@"
-fi
+if [ -n "$prefs_mount" ]; then set -- --mount "$prefs_mount" "$@"; fi
 if [ -t 0 ] && [ -t 1 ]; then set -- -it "$@"; fi
-# On Linux files keep their numeric owner, so the container runs as the calling user to read
-# and write the checkout; macOS file sharing maps ownership, so the image's dev user works.
-user=dev
-if [ "$(uname -s)" = Linux ]; then
-    user=$(id -u):$(id -g)
-fi
 
 # The default Colima VM is shared with other projects: 2 CPUs and CARGO_BUILD_JOBS=2 at most.
 exec docker run --rm --label change=tidedb/dev \

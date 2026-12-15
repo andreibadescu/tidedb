@@ -4,25 +4,31 @@
 `scripts/dev [--net] [COMMAND...]` SHALL run the command, or a shell when none is given, in a
 container built from `tools/dev/`. The base image SHALL be pinned by its multi-architecture index
 digest, every downloaded tool SHALL be checked against a SHA-256 sum for arm64 and amd64, and the
-image SHALL be rebuilt only when one of its input files changes, removing the superseded image.
+image SHALL be tagged with a hash of every file in `tools/dev/` and rebuilt only when that tag is
+missing, removing the superseded image.
 
 #### Scenario: Tools from the pinned image
 - **WHEN** a contributor runs `scripts/dev` with a command that prints the tool versions
 - **THEN** it reports Rust 1.100.0 with rustfmt and clippy, Helm 4.3.2, actionlint, hadolint, shellcheck, Trivy, RTK, Python and the OpenSpec CLI, all from the image
 
 #### Scenario: Rebuilt when inputs change
-- **WHEN** a file under `tools/dev/` changes and `scripts/dev` runs
+- **WHEN** a file under `tools/dev/` changes or is added and `scripts/dev` runs
 - **THEN** a new image tagged with the hash of the inputs is built and the previous `tidedb-dev` image is removed
 
 ### Requirement: The container is unprivileged and isolated
 The container SHALL run as a non-root user with every Linux capability dropped and
-`no-new-privileges`, mount only the checkout writable and its `.git` directory read-only, and
-have no network unless `--net` is given. It SHALL refuse to run when `.git` is not a directory
-or is not mounted read-only.
+`no-new-privileges`, and SHALL have no network unless `--net` is given. It SHALL mount only the
+checkout writable and its `.git` directory read-only, plus the preferences file described below.
+`scripts/dev` SHALL refuse to start when `.git` is not a directory or is not mounted read-only,
+and when it would run the container as root.
 
 #### Scenario: Unprivileged user
 - **WHEN** a command in the container prints its user and capabilities
 - **THEN** it runs as UID 1000 with an empty effective capability set and `NoNewPrivs` set
+
+#### Scenario: Root caller refused
+- **WHEN** `scripts/dev` runs on Linux as UID 0
+- **THEN** it exits with an error before building or starting a container
 
 #### Scenario: Git metadata is read-only
 - **WHEN** a command in the container tries to write into `.git`
@@ -43,6 +49,20 @@ or is not mounted read-only.
 #### Scenario: Low disk stops the build
 - **WHEN** the workstation has less free disk than `scripts/disk-check` requires
 - **THEN** it exits with an error that says how much is free and needed
+
+### Requirement: The preferences file is the only other mount
+The owner's preferences file, read from `git config --local starter.preferencesFile`, SHALL be
+mounted read-only at `/run/project-starter/PREFERENCES.md` when it exists, and only when the
+configured path is absolute and names a regular file called `PREFERENCES.md` that is not a
+symbolic link. `scripts/dev` SHALL refuse to start when a configured path breaks that rule.
+
+#### Scenario: Preferences mounted read-only
+- **WHEN** the configured preferences file is a regular file named `PREFERENCES.md` and a command in the container writes to `/run/project-starter/PREFERENCES.md`
+- **THEN** the file is readable, its mount is read-only and the write fails
+
+#### Scenario: Unsafe preferences path refused
+- **WHEN** `starter.preferencesFile` names a symbolic link, a directory, a relative path, a path with a comma or a file not named `PREFERENCES.md`
+- **THEN** `scripts/dev` exits with an error that names the path and starts no container
 
 ### Requirement: One command checks the project
 `./check` SHALL run, inside the container, formatting, clippy with warnings as errors,

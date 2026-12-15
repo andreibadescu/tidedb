@@ -20,20 +20,20 @@ sums for both arm64 and amd64 (`tools/dev/fetch.sh`); Node packages come from a 
 integrity hashes. Every tool release was at least 7 days old when pinned; Tokrim is left out
 because its oldest release was 5 days old on 2026-12-15.
 
-`scripts/dev` tags the image with a hash of its four input files and builds it only when that
-tag is missing; it then removes older images with the `change=tidedb/dev` label, because each is
+`scripts/dev` tags the image with a hash of the names and contents of every file in `tools/dev/`
+(the build context) and builds it only when that tag is missing; it then removes older images with the `change=tidedb/dev` label, because each is
 about 2.5 GB and the Mac's disk is shared.
 
 ### Isolation
 
 | Concern | Choice |
 |---|---|
-| Privileges | user `dev` (UID 1000), `--cap-drop ALL`, `no-new-privileges` |
+| Privileges | user `dev` (UID 1000) on macOS, the calling user on Linux (root is refused), `--cap-drop ALL`, `no-new-privileges` |
 | Writable paths | only the checkout; cargo's registry, `target/` and tool caches live in named volumes (`tidedb-cargo-registry`, `tidedb-target`, `tidedb-cache`) |
 | Git | `.git` is mounted read-only and the entry command refuses to start without that mount; a worktree whose `.git` is a file is refused, because its real metadata would be outside the mount |
 | Network | `--network none` (loopback still works, which is all the in-process cluster tests need) and `CARGO_NET_OFFLINE=true`; `--net` switches both for downloads |
 | Shared VM | `--cpus 2`, `CARGO_BUILD_JOBS=2`, `--memory 4g`, `--pids-limit 4096` |
-| Preferences | the owner's preferences file is mounted read-only at `/run/project-starter/PREFERENCES.md` when configured |
+| Preferences | the one path outside the checkout: the owner's preferences file (`starter.preferencesFile`), mounted read-only at `/run/project-starter/PREFERENCES.md` when it exists. The path must be absolute, name a regular file called `PREFERENCES.md` that is not a symbolic link, and contain no comma (the `--mount` separator); anything else is refused, so a changed Git config cannot expose a key or token inside the container |
 | Disk | `scripts/disk-check 10` stops before a build when the Mac has less than 10 GB free |
 
 Commits are still made and signed on the Mac: the container cannot write `.git` and never sees
