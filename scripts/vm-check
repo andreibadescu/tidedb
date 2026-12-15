@@ -6,10 +6,10 @@
 #   k8s-secure  scripts/k8s-e2e.sh --tls --auth: the same with tls.enabled=true (HTTPS and
 #               mutual TLS) and auth.enabled=true (tokens)
 #   all         all three
-# Builds tidedb:e2e in the default Colima VM, creates the test VM under the test-VM lock, loads
-# the image and the tracked files, runs the checks there, then deletes the VM and releases the
-# lock, whether the checks pass or fail. --keep leaves the VM (and the lock) for debugging;
-# clean up later with scripts/vm delete.
+# Takes the test-VM lock, builds tidedb:e2e in the default Colima VM, creates the test VM,
+# loads the image and the tracked files, runs the checks there, then deletes the VM and
+# releases the lock, whether the build and the checks pass or fail. --keep leaves the VM (and
+# the lock) for debugging; clean up later with scripts/vm delete.
 set -eu
 root=$(cd -P "$(dirname "$0")/.." && pwd -P)
 cd "$root"
@@ -22,8 +22,26 @@ esac
 image=tidedb:e2e
 
 scripts/disk-check 10
-# Fail before the image build if another project holds the lock; scripts/vm up takes it later.
-scripts/vm lock-free
+# Take the lock before the build: another project cannot take it while the image builds, and a
+# held lock costs no build. Exits 1, naming the owner, if another project holds it.
+scripts/vm lock
+
+vm_started=false
+cleanup() {
+    status=$?
+    trap - EXIT
+    # --keep keeps a VM for debugging; without a VM there is nothing to keep but the lock.
+    if [ "$keep" != --keep ] || [ "$vm_started" = false ]; then
+        scripts/vm delete >&2 || status=1
+    fi
+    if docker image inspect "$image" >/dev/null 2>&1; then
+        docker rmi "$image" >/dev/null 2>&1 || echo "Could not remove $image from the default VM." >&2
+    fi
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
 echo "==> build $image in the default VM" >&2
 log=$(mktemp "${TMPDIR:-/tmp}/tidedb-build.XXXXXX")
 if ! docker buildx build --load -t "$image" . >"$log" 2>&1; then
@@ -33,19 +51,8 @@ if ! docker buildx build --load -t "$image" . >"$log" 2>&1; then
 fi
 rm -f "$log"
 
-cleanup() {
-    status=$?
-    trap - EXIT
-    if [ "$keep" != --keep ]; then
-        scripts/vm delete >&2 || status=1
-    fi
-    docker rmi "$image" >/dev/null 2>&1 || echo "Could not remove $image from the default VM." >&2
-    exit "$status"
-}
-trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
-
 echo "==> test VM" >&2
+vm_started=true
 scripts/vm up
 scripts/vm load "$image"
 scripts/vm sync

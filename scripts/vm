@@ -1,6 +1,6 @@
 #!/bin/sh
 # The disposable test VM for multi-node and privileged checks (the compose stack, kind):
-#   scripts/vm up | down | delete | lock-free | ssh [COMMAND...] | sync | load IMAGE
+#   scripts/vm up | down | delete | lock | ssh [COMMAND...] | sync | load IMAGE
 # It holds the machine-wide test-VM lock while it exists (see ~/p/stack/AGENTS.md), has no
 # folders shared from the workstation, no port forwarding, no SSH config entry, and never
 # becomes the active Docker context. Files and images go in over `colima ssh` stdin, checked.
@@ -116,12 +116,12 @@ case "${1-}" in
             echo "Test VM $profile is gone and the test-VM lock is released."
         fi
         ;;
-    lock-free)
-        # Exits 1 if another project holds the test-VM lock (TideDB's own lock counts as free).
-        if [ -d "$lock" ] && ! ours; then
-            echo "The test-VM lock is held by: $(owner). Retry when it is released." >&2
-            exit 1
-        fi
+    lock)
+        # Takes the test-VM lock without creating the VM (TideDB's own lock is fine), so that
+        # work before `up` (an image build) cannot lose the lock to another project. Exits 1
+        # if another project holds it. `delete` releases it.
+        take_lock
+        echo "The test-VM lock is held by: $(owner)."
         ;;
     ssh)
         shift
@@ -160,7 +160,7 @@ got=$(sha256sum "$f" | cut -d" " -f1); echo "Image archive sha256 $got (test VM)
 docker load -q -i "$f"' sh "$sum" < "$archive"
         ;;
     *)
-        echo 'Usage: scripts/vm up | down | delete | lock-free | ssh [COMMAND...] | sync | load IMAGE' >&2
+        echo 'Usage: scripts/vm up | down | delete | lock | ssh [COMMAND...] | sync | load IMAGE' >&2
         exit 2
         ;;
 esac
