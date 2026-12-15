@@ -54,7 +54,7 @@ A pure function takes what was read and returns one step; the rules are checked 
 | # | Situation | Step |
 |---|---|---|
 | 1 | `status.decommissioning` names pod P, P is the highest pod of the StatefulSet, its node is `left` | lower the replica count to P's ordinal |
-| 2 | the same, the node is `leaving` | wait; make sure a decommission request is open (it joins the running one) |
+| 2 | the same, the node is `leaving` | wait; make sure a decommission request is open (it joins the running one), but after a failed request only once the retry delay has passed (the member list can lag behind) |
 | 3 | the same, the node is `up`, no request is open, and `spec.replicas` is at least the replica count | cancel the scale-in: clear `decommissioning` |
 | 4 | the same, the node is `up` | send the decommission request, unless one is open or the last one failed less than 30 s ago |
 | 5 | the same, the node is `down`, `joining` or missing, or P is not the highest pod | wait, saying so (a person decides what to do) |
