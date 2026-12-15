@@ -73,6 +73,87 @@ and exits with code 2 and a message naming the bad setting if one is invalid.
 `--replication-factor`, `--vnodes` and `--cluster-name` must be the same on every node. A
 node with different values is refused when it tries to join.
 
+## TLS
+
+TLS encrypts traffic and lets each side check who it is talking to with *certificates*. A
+certificate holds a public key and the names it is valid for (host names, IP addresses), and is
+signed by a *certificate authority* (CA). Whoever trusts the CA trusts every certificate it
+signed. A TideDB cluster has its own CA and one certificate per node.
+
+`--tls` picks which APIs use it:
+
+| `--tls` | Client API (7070) | Peer API (7071) |
+|---|---|---|
+| `off` (default) | plain HTTP | plain HTTP |
+| `client` | HTTPS | plain HTTP |
+| `peer` | plain HTTP | mutual TLS |
+| `all` | HTTPS | mutual TLS |
+
+*Mutual* TLS on the peer API means both sides show a certificate signed by the cluster's CA
+(`--tls-ca`). A node without one (another CA, no certificate, or `--tls off`) is refused during
+the handshake, before any request is read, so it can neither join, send replicas nor read data.
+A node calling a peer also checks that the peer's certificate names the address it dialled
+(its advertised address, from the seed list or gossip), so a stolen certificate only works at
+the addresses written in it.
+
+One certificate serves both APIs and both directions, so it must be valid for server and client
+authentication and name every address the node is reached by: its `--advertise` host, the host
+clients use, and `localhost` for the container health check. TLS 1.2 and 1.3 are accepted. A
+client that sends plain HTTP to a TLS port gets no HTTP answer, only a failed handshake.
+
+### Set up TLS
+
+`tidedb certs` creates the CA and node certificates (ECDSA P-256 keys, no OpenSSL needed):
+
+```bash
+tidedb certs ca --out certs                    # certs/ca.crt (public) and certs/ca.key (secret)
+tidedb certs node --ca certs --out certs --name node-1 --host node-1.example.internal --host 10.0.0.5
+tidedb certs node --ca certs --out certs --name node-2 --host node-2.example.internal --host 10.0.0.6
+```
+
+Each node certificate names its `--host` values plus `localhost` and `127.0.0.1`, and is valid
+for 825 days (`--days`); the CA for 3650. Private keys are written with mode `0600`, and the
+commands never overwrite a file. Keep `ca.key` off the nodes: it is only needed to sign new
+certificates.
+
+Start every node with the same mode and CA:
+
+```bash
+tidedb-server --tls all --tls-cert certs/node-1.crt --tls-key certs/node-1.key --tls-ca certs/ca.crt \
+  --listen 0.0.0.0:7070 --peer-listen 0.0.0.0:7071 --advertise node-1.example.internal:7071 ...
+tidedb --node https://node-1.example.internal:7070 --ca-cert certs/ca.crt cluster status
+```
+
+The CLI trusts the system's CA certificates plus `--ca-cert` (`TIDEDB_CA_CERT`). An address
+without `https://` means plain HTTP. On a system without CA certificates (such as the container
+image) HTTPS needs `--ca-cert`.
+
+All nodes of a cluster must use the same `--tls` mode: changing it, or turning TLS on for a
+running cluster, means restarting every node with the new setting (there is no mixed mode).
+
+At startup the node checks the settings: a mode without its files exits with code 2 and names
+the missing flag; a file that cannot be read or parsed, or a key that does not match the
+certificate, stops the node before it listens, naming the file. Failed handshakes are logged at
+debug level (scanners and plain HTTP on an exposed port are normal) and counted in
+`tidedb_tls_handshake_failures_total{api="client"|"peer"}`. A peer counter that keeps rising
+means a node with the wrong CA or an expired certificate is trying to reach the cluster; run
+with `--log-level tidedb_node=debug` to see the address and the reason.
+
+### Runbook: rotate certificates
+
+Certificates are read at startup, so a new certificate takes effect when the node restarts.
+
+1. Before the old certificates expire, create new node certificates with the same CA and
+   `--host` values (`tidedb certs node ... --name node-1-2027`).
+2. Replace each node's `--tls-cert` and `--tls-key` files and restart the nodes one at a time,
+   waiting for `/health/ready` (and `tidedb cluster status` showing every node `up`) before the
+   next one. Peers accept the new certificate at once, because the CA is unchanged.
+
+To replace the CA itself, nodes must trust both CAs during the switch: put the old and the new
+CA certificate in one `--tls-ca` file and restart every node; then give every node a
+certificate from the new CA and restart them again; finally remove the old CA from the file and
+restart once more. Clients need the new CA in `--ca-cert` before the second step.
+
 ## Data directory
 
 ```
@@ -97,6 +178,9 @@ Never copy `node.json` to another node: two nodes with the same ID corrupt the r
 
 While a node replays its write-ahead log after a crash, `live` is `200` and `ready` is `503`.
 Client requests in that window get `503 unavailable`.
+
+With `--tls client` or `all` the endpoints are served over HTTPS only, like the rest of the
+client API; probes must use HTTPS (in Kubernetes, `scheme: HTTPS`, which the chart sets).
 
 ## Logs
 

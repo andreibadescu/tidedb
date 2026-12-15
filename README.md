@@ -29,8 +29,8 @@ Every node runs the same binary and none is in charge. Kill any node and the clu
 accepting reads and writes. When the node returns, the others catch it up automatically.
 
 > **Status:** a learning and portfolio project that implements the real techniques end to end,
-> with tests that crash and partition nodes. It is not meant for production: there is no
-> authentication or TLS yet (see [SECURITY.md](SECURITY.md)).
+> with tests that crash and partition nodes. It is not meant for production: traffic can be
+> encrypted with TLS, but there is no authentication of clients yet (see [SECURITY.md](SECURITY.md)).
 
 ## Highlights
 
@@ -145,7 +145,7 @@ local cluster data.
 ## Command-line client
 
 ```
-tidedb [--node http://127.0.0.1:7070] <command>
+tidedb [--node http://127.0.0.1:7070] [--ca-cert ca.crt] <command>
 ```
 
 | Command | What it does |
@@ -159,10 +159,13 @@ tidedb [--node http://127.0.0.1:7070] <command>
 | `tidedb cluster decommission` | hand the node's data over and remove it from the cluster |
 | `tidedb cluster remove <node-id>` | remove a dead node (run against any live node) |
 | `tidedb bench [--ops N] [--concurrency C] [--write-ratio R] [--value-size B] [--keys K] [--nodes a,b,c]` | load test with throughput and p50/p95/p99 latency |
+| `tidedb certs ca --out DIR` | create a CA for TLS (`ca.crt`, `ca.key`) |
+| `tidedb certs node --ca DIR --out DIR --name NAME --host H...` | create a node certificate signed by that CA |
 
 Data commands take `--consistency one|quorum|all` (default `quorum`). The target node can also
-be set with `TIDEDB_NODE`. Exit codes: `0` success, `1` error (including an unreachable node),
-`2` key not found.
+be set with `TIDEDB_NODE`; an `https://` address uses TLS, trusting the system's CA certificates
+plus `--ca-cert` (`TIDEDB_CA_CERT`). Exit codes: `0` success, `1` error (including an
+unreachable node), `2` key not found.
 
 ```bash
 echo -n 'from a file or pipe' | tidedb put notes:1 -
@@ -189,7 +192,7 @@ Errors are JSON, `{"error":{"code":"...","message":"..."}}`, with codes `invalid
 ## Documentation
 
 - [docs/architecture.md](docs/architecture.md): how it works and why, explained from first principles
-- [docs/operations.md](docs/operations.md): configuration reference, health checks, logs and runbooks (add, decommission and remove nodes, repair, cleanup)
+- [docs/operations.md](docs/operations.md): configuration reference, TLS, health checks, logs and runbooks (add, decommission and remove nodes, repair, cleanup, certificate rotation)
 - [docs/deployment.md](docs/deployment.md): container image, docker compose, Helm/Kubernetes, metrics reference, alert runbooks, CI/CD
 - [docs/testing.md](docs/testing.md): test strategy, and which test covers which requirement
 - [docs/benchmarks.md](docs/benchmarks.md): measured throughput and latency
@@ -241,13 +244,14 @@ holds the machine-wide test-VM lock (`~/p/stack/.locks/test-vm`) while it exists
 
 ```bash
 scripts/vm-check compose                        # build the image, create the VM, run the compose check, delete the VM
-scripts/vm-check k8s                            # the same with the kind end-to-end test (`all` runs both)
+scripts/vm-check k8s                            # the same with the kind end-to-end test
+scripts/vm-check k8s-tls                        # the kind end-to-end test with TLS (`all` runs all three)
 scripts/vm delete                               # clean up after --keep or an interrupted run
 ```
 
 ## Roadmap
 
-- TLS between nodes and for clients, and authentication
+- Authentication and roles for clients
 - A Kubernetes operator that automates decommissioning on scale-in
 
 ## License

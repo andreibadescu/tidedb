@@ -18,6 +18,6 @@
 
 ## 4. Documentation
 
-- [ ] 4.1 Update docs/operations.md (settings, TLS setup, rotation runbook), docs/architecture.md (how TLS works here), docs/deployment.md (chart values, metric), docs/testing.md (scenario map), README, SECURITY.md and CHANGELOG.md
+- [x] 4.1 Update docs/operations.md (settings, TLS setup, rotation runbook), docs/architecture.md (how TLS works here), docs/deployment.md (chart values, metric), docs/testing.md (scenario map), README, SECURITY.md and CHANGELOG.md
 
 ## Evidence

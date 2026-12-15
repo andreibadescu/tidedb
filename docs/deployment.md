@@ -43,11 +43,28 @@ tidedb health && tidedb put hello world
 - `TIDEDB_ADVERTISE` must be set. The node refuses to start without it rather than
   advertise an address peers cannot reach.
 - Every other setting is a `TIDEDB_*` variable (see the configuration reference).
-- The health check runs `tidedb health`. `docker stop` drains, flushes and exits with code 0.
+- The health check runs `tidedb health` against `TIDEDB_NODE` (default `127.0.0.1:7070`).
+  `docker stop` drains, flushes and exits with code 0.
+- TLS: mount the certificate files and set `TIDEDB_TLS`, `TIDEDB_TLS_CERT`, `TIDEDB_TLS_KEY`
+  (and `TIDEDB_TLS_CA` for `peer`/`all`). With TLS on the client API, also set
+  `TIDEDB_NODE=https://localhost:7070` and `TIDEDB_CA_CERT`, so the health check and
+  `docker exec ... tidedb` use HTTPS. The image has no system CA certificates, so the CLI
+  inside it needs `TIDEDB_CA_CERT` for HTTPS. `tidedb certs` runs in the image too:
+
+  ```bash
+  docker run --rm -v tidedb-tls:/var/lib/tidedb --entrypoint tidedb tidedb:local certs ca --out /var/lib/tidedb
+  docker run --rm -v tidedb-tls:/var/lib/tidedb --entrypoint tidedb tidedb:local \
+    certs node --ca /var/lib/tidedb --out /var/lib/tidedb --name node --host tidedb
+  docker run -d --name tidedb -e TIDEDB_ADVERTISE=tidedb:7071 -e TIDEDB_TLS=client \
+    -e TIDEDB_TLS_CERT=/etc/tidedb/tls/node.crt -e TIDEDB_TLS_KEY=/etc/tidedb/tls/node.key \
+    -e TIDEDB_NODE=https://localhost:7070 -e TIDEDB_CA_CERT=/etc/tidedb/tls/ca.crt \
+    -v tidedb-tls:/etc/tidedb/tls:ro -v tidedb-data:/var/lib/tidedb tidedb:local
+  ```
 
 **Architectures:** `linux/amd64` and `linux/arm64`, so the image also runs on Apple Silicon
 and Graviton. The build stage runs on the build machine's own architecture and cross-compiles
-Rust for the target with a cross linker. Only the runtime stage's package commands run under
+Rust for the target with a cross compiler (it links the binaries and compiles the C and
+assembly parts of ring, the cryptography library behind TLS). Only the runtime stage's package commands run under
 emulation, so a multi-arch build takes about the same time as a single one. The first
 published release was amd64-only and could not be pulled on an arm64 Mac, which is how this
 was found.
@@ -118,8 +135,44 @@ helm test tidedb                             # put/get/delete through the Servic
 
 Main values (see `values.yaml` for all): `replicaCount`, `image.*`, `cluster.replicationFactor`,
 `cluster.vnodes`, `config.*` (WAL sync, timeouts, repair interval, grace period),
-`persistence.*`, `resources`, `antiAffinity` (`soft`, `hard` or `none`), `networkPolicy.*`,
-`serviceMonitor.*`, `prometheusRule.*` and `grafanaDashboard.*`.
+`persistence.*`, `resources`, `antiAffinity` (`soft`, `hard` or `none`), `tls.*`,
+`networkPolicy.*`, `serviceMonitor.*`, `prometheusRule.*` and `grafanaDashboard.*`.
+
+`scripts/check-chart.sh` (part of `./check` and CI) renders the chart with every optional
+feature, with TLS and a generated Secret, and with TLS and an existing Secret, and checks that
+the settings reach the manifests.
+
+### TLS
+
+```bash
+helm install tidedb deploy/helm/tidedb --set tls.enabled=true
+kubectl get secret tidedb-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > tidedb-ca.crt
+kubectl port-forward svc/tidedb 7070:7070
+tidedb --node https://localhost:7070 --ca-cert tidedb-ca.crt cluster status
+```
+
+`tls.enabled=true` runs every node with `TIDEDB_TLS=all`: HTTPS on the client API and mutual TLS
+between nodes (see [TLS in operations.md](operations.md#tls)). The certificate, key and CA come
+from a Secret with `tls.crt`, `tls.key` and `ca.crt`, mounted read-only at `/etc/tidedb/tls`
+and readable only by the TideDB group:
+
+| Value | Meaning |
+|---|---|
+| `tls.existingSecret` | Name of a Secret you provide, for example from cert-manager. Its certificate must allow server and client authentication and name `*.<release>-tidedb-peer.<namespace>.svc.<clusterDomain>` (every pod), the client Service names (`<fullname>`, `<fullname>.<namespace>.svc`) and `localhost`. |
+| empty (default) | The chart creates `<fullname>-tls` with a CA and a certificate for those names (Helm's `genCA` and `genSignedCert`, RSA 2048, `tls.generatedDays`, default 3650). It is created once: upgrades reuse its data, so pods never get a new CA mid-rollout, and it is kept on uninstall (`helm.sh/resource-policy: keep`). Anyone who can read Secrets in the namespace can read its CA key and mint cluster certificates, so production clusters should use `tls.existingSecret`. |
+
+What else changes with TLS:
+
+- Probes use `scheme: HTTPS` (the kubelet does not check the certificate).
+- The pods get `TIDEDB_NODE=https://localhost:7070` and `TIDEDB_CA_CERT`, so the image health
+  check, `kubectl exec ... tidedb ...` and `scripts/k8s-scale-down.sh` work unchanged.
+- The `helm test` pod mounts only `ca.crt` and talks HTTPS to the client Service.
+- The ServiceMonitor scrapes over HTTPS, checks the certificate against the CA and the name
+  `<fullname>.<namespace>.svc`; the pod annotations add `prometheus.io/scheme: https`.
+
+Switching an existing release to TLS restarts every pod with the new setting; since nodes with
+and without TLS cannot talk to each other, expect the cluster to be unavailable until the
+rollout finishes (or delete the pods together).
 
 ### Upgrades
 
@@ -170,7 +223,12 @@ kubectl delete pvc -l app.kubernetes.io/instance=tidedb    # deletes all data
 
 `scripts/k8s-e2e.sh` (`--keep` leaves the cluster running; CI uses `--reuse-cluster
 --skip-build`) runs these steps. It needs a kind cluster, so it runs in CI, and locally only in the
-disposable test VM (`scripts/vm-check k8s`, see the README's Development section):
+disposable test VM (`scripts/vm-check k8s`, see the README's Development section). With `--tls`
+(`scripts/vm-check k8s-tls`, and a second CI job) it installs the chart with
+`tls.enabled=true`, gives the client pod the generated CA, checks that plain HTTP to the Service
+is refused, runs every step over HTTPS, and at the end checks that the generated Secret was not
+changed by the upgrades. `/metrics` is scraped through the API server's pod proxy
+(`pods/https:NAME:7070/proxy/metrics`), which works with and without TLS:
 
 1. Create a kind cluster, then build the image and load it.
 2. Install the chart with the NetworkPolicy on, then run `helm test`.
@@ -199,6 +257,17 @@ A second run on a fresh cluster with the final image (after the security-update 
 passed, in 139 s: 300/300 writes during the pod deletion, 2,796 writes during the rolling
 restart with 0 failed and 0 lost, and scale out and in passed.
 
+Run on 2026-12-15 with TLS (`scripts/vm-check all`: kind v0.33.0, Kubernetes v1.37.0, in the
+4-CPU, 6 GiB test VM). Both modes passed one after the other on fresh kind clusters:
+
+| Step | Plain (148 s) | TLS (174 s) |
+|---|---|---|
+| Install + `helm test` | round trip at `all` ok | round trip at `all` over HTTPS ok; plain HTTP to the Service refused (`invalid HTTP version parsed`) |
+| Delete a pod while writing | 300 writes, **0 failed**; 26 hints delivered; all readable | 300 writes, **0 failed**; 33 hints delivered; all readable |
+| Rolling restart under load | 9,926 writes, **0 failed, 0 lost** | 2,783 writes, **0 failed, 0 lost** |
+| Scale out to 4, in to 3 | 204 records handed over; 3 `up`, 1 `left` | 791 records handed over; 3 `up`, 1 `left` |
+| Metrics (pod proxy) | 9 `up` members summed over pods | 9 `up` members; 0 failed peer handshakes; generated Secret unchanged by the upgrades |
+
 ## Metrics reference
 
 Every node serves `GET /metrics` on its client port, in the Prometheus text format (version
@@ -218,6 +287,7 @@ Every node serves `GET /metrics` on its client port, in the Prometheus text form
 | `tidedb_repair_records_transferred_total` | counter | | records copied by anti-entropy |
 | `tidedb_gossip_rounds_total` | counter | | gossip rounds |
 | `tidedb_clock_drift_warnings_total` | counter | | received timestamps further ahead than `--max-clock-drift-ms` |
+| `tidedb_tls_handshake_failures_total` | counter | `api` (client/peer) | failed or timed-out TLS handshakes; only for APIs that use TLS (0 until the first failure) |
 | `tidedb_cluster_members` | gauge | `status` (up/down/joining/leaving/left) | members by status, as this node sees them |
 | `tidedb_ring_share_ratio` | gauge | | share of the ring this node is primary for (0–1) |
 | `tidedb_ready` | gauge | | 1 when ready to serve |

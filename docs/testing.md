@@ -43,6 +43,7 @@ temporarily broken on purpose (a "mutation") to confirm the test fails, then res
 | Reads fix stale replicas | disable read repair | `read_repair_fixes_a_stale_replica` fails |
 | A joining node has its data before serving reads | skip streaming during the join | `a_new_node_streams_its_data...` fails (788 keys missing) |
 | Repair never re-sends data to former owners | remove the ownership filter | `repair_never_pushes_keys_to_a_node_that_does_not_replicate_them` fails |
+| Only nodes with a certificate from the cluster's CA reach the peer API | accept peer connections without a client certificate | `peer_api_refuses_a_client_without_a_certificate` fails |
 
 Two of these checks found real problems in the tests themselves (the first property test
 version could not reach the purge path, and the clock-skew harness was not passing the
@@ -225,8 +226,8 @@ kind checks run in the disposable test VM (`scripts/vm-check compose | k8s`).
 | Deleted pod recovers | `scripts/k8s-e2e.sh` ("delete a pod while writing at quorum") |
 | Restart under load | `scripts/k8s-e2e.sh` ("rolling restart under load") |
 | Scale out and back in | `scripts/k8s-e2e.sh` (scale to 4, `scripts/k8s-scale-down.sh` to 3) |
-| Rendered security settings | CI `helm` job ("render with every optional feature") |
-| Optional operator resources | CI `helm` job ("render with every optional feature") |
+| Rendered security settings | `scripts/check-chart.sh` (in `./check` and the CI `helm` job) |
+| Optional operator resources | `scripts/check-chart.sh` |
 
 ### ci-pipeline
 
@@ -234,7 +235,7 @@ kind checks run in the disposable test VM (`scripts/vm-check compose | k8s`).
 |---|---|
 | Lint failure blocks a pull request | CI `check` job runs clippy with `-D warnings` |
 | Image is scanned | CI `image` job (Trivy); the same scan run locally found 7 issues, fixed to 0 |
-| Chart tested on kind | CI `e2e` job runs `scripts/k8s-e2e.sh` |
+| Chart tested on kind | CI `e2e` jobs run `scripts/k8s-e2e.sh`, without and with `--tls` |
 | Tag release | CI `image` job (`docker/metadata-action` semver tags, push on `v*`). Cannot be exercised without a GitHub remote |
 | Workflow lint | `actionlint` from its pinned image; every `uses:` is SHA-pinned |
 | Scheduled run | CI `chaos` job (cron) |
@@ -246,3 +247,43 @@ kind checks run in the disposable test VM (`scripts/vm-check compose | k8s`).
 | Ready node (`tidedb health`) | `tidedb-cli/tests/cli.rs::health_reports_ready_or_fails` |
 | Node not reachable (`tidedb health`) | `tidedb-cli/tests/cli.rs::health_reports_ready_or_fails` |
 | Decommissioned node restarted | `tidedb-node/tests/topology.rs::a_decommissioned_node_that_restarts_stays_idle` |
+
+## TLS scenarios
+
+These come from the `add-tls` change. The cluster tests use certificates from a test CA
+(`tidedb-node/tests/common/certs.rs`); the CLI tests create theirs with `tidedb certs`.
+
+### transport-security
+
+| Scenario | Test |
+|---|---|
+| Plain text by default | `tidedb-node/tests/tls.rs::plain_http_by_default`, `src/config.rs::tls_modes_require_their_files` |
+| Missing TLS file setting rejected | `tidedb-node/tests/process.rs::tls_mode_without_its_files_exits_with_code_2`, `src/config.rs::tls_modes_require_their_files` |
+| Unreadable certificate rejected | `tidedb-node/tests/process.rs::unreadable_tls_certificate_stops_the_node_before_it_listens`, `src/tls.rs::bad_files_are_named_in_the_error` |
+| HTTPS with the cluster CA | `tidedb-node/tests/tls.rs::client_api_over_https_with_the_cluster_ca` |
+| Plain HTTP refused on a TLS port | `tidedb-node/tests/tls.rs::plain_http_to_a_tls_port_gets_no_response_and_is_counted` |
+| Untrusted server certificate rejected | `tidedb-node/tests/tls.rs::client_that_does_not_trust_the_ca_rejects_the_server` |
+| TLS cluster forms and replicates | `tidedb-node/tests/tls.rs::tls_cluster_forms_and_replicates` |
+| Node from another CA cannot join | `tidedb-node/tests/tls.rs::node_with_a_certificate_from_another_ca_cannot_join` |
+| Peer API refuses a client without a certificate | `tidedb-node/tests/tls.rs::peer_api_refuses_a_client_without_a_certificate` |
+| Peer certificate must name the dialled address | `tidedb-node/tests/tls.rs::peer_certificate_must_name_the_dialled_address` |
+| Failed handshakes counted | `tidedb-node/tests/tls.rs::plain_http_to_a_tls_port_gets_no_response_and_is_counted` |
+
+### metrics, cli-client, container-image, kubernetes-deployment (TLS additions)
+
+| Scenario | Verification |
+|---|---|
+| TLS metric exported | `tidedb-node/tests/tls.rs::tls_metrics_are_exported_for_both_apis`, `src/metrics.rs::renders_counters_and_histograms` |
+| CLI with a private CA | `tidedb-cli/tests/cli.rs::https_node_with_a_private_ca` |
+| Certificates for a cluster | `tidedb-cli/tests/cli.rs::certificates_from_tidedb_certs_form_a_tls_cluster` |
+| Healthy with TLS | `scripts/check-image.sh` step 5 (certificates from the image's `tidedb certs`) |
+| Chart renders TLS | `scripts/check-chart.sh` |
+| Existing Secret used | `scripts/check-chart.sh` |
+| TLS cluster on kind | `scripts/k8s-e2e.sh --tls` (`scripts/vm-check k8s-tls`, CI `e2e` job with TLS) |
+
+### test-vm (additions)
+
+| Scenario | Verification |
+|---|---|
+| Delete leaves no disk behind | `scripts/vm delete` after a `scripts/vm-check` run, then `limactl disk ls` (with `LIMA_HOME=~/.colima/_lima`) has no `colima-tidedb-test` |
+| Held lock costs no build | `scripts/vm-check k8s` with `TIDEDB_TEST_VM_LOCK` pointing at a lock owned by another project exits 1 before the image build |

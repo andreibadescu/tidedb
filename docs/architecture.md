@@ -43,6 +43,7 @@ to them.
 | Replication | How are copies kept, and how many must answer? | [Replication](#replication-keeping-n-copies) |
 | Hinted handoff | What happens to writes for a node that is down? | [Hinted handoff](#hinted-handoff) |
 | Anti-entropy | How do copies that drifted apart get fixed? | [Anti-entropy](#anti-entropy-repair) |
+| TLS | Who may talk to a node, and who can read the traffic? | [TLS](#tls-encryption-and-who-may-join) |
 
 The code follows the same split:
 
@@ -585,3 +586,62 @@ replication factor. Removing a node that is still up is refused: decommission it
 its data is handed over properly.
 
 Code: `crates/tidedb-node/src/topology.rs`.
+
+## TLS: encryption and who may join
+
+Without TLS, everything TideDB sends crosses the network as plain text: client reads and
+writes, and between nodes the gossip, replicated writes, hints and repair data. Anyone on the
+path can read it, and anything that can reach a peer port can pretend to be a node.
+
+**TLS** (Transport Layer Security) fixes both. It wraps a TCP connection so that what passes
+through is encrypted, and the server proves who it is with a **certificate**: its public key
+plus the names it is valid for, signed by a **certificate authority** (CA) the client trusts.
+Proving means the server signs part of the handshake with the private key that matches the
+certificate, which only the real server has. In **mutual TLS** the client does the same, so
+both ends know who is on the other side.
+
+A TideDB cluster has its own CA. With `--tls peer` (or `all`), the peer API uses mutual TLS:
+
+- The listening node accepts a connection only if the caller presents a certificate signed by
+  the cluster's CA. Anything else is refused during the handshake, before a single request is
+  read: a node from another cluster's CA cannot join, receive replicas or stream data away.
+- The calling node trusts only the cluster's CA (never the system's list of public CAs) and
+  checks that the peer's certificate names the address it dialled, the advertised address it
+  learned from the seed list or gossip. Another holder of a cluster certificate cannot answer
+  in a node's place at that node's address.
+
+With `--tls client` (or `all`), the client API is HTTPS. Clients trust the cluster's CA
+(`--ca-cert` in the CLI), or a public CA if the node has a certificate from one.
+
+Some details and their trade-offs:
+
+- **One certificate per node, used both ways.** The node presents the same certificate as a
+  server (to clients and calling peers) and as a client (when it calls peers). It therefore
+  needs both uses ("server authentication" and "client authentication") and must name every
+  address the node is reached by. One file is simpler to manage than two; the cost is that the
+  client and peer APIs cannot have different certificates.
+- **The handshake happens in the connection's own task**, with a 10-second limit, so a client
+  that connects and then stays silent cannot hold up the loop that accepts new connections.
+  Failed handshakes are counted (`tidedb_tls_handshake_failures_total`) and logged at debug
+  level, because on an exposed port they are mostly scanners and plain-HTTP requests.
+- **Connections are reused.** A handshake costs a few round trips and some public-key
+  arithmetic, but nodes keep their connections to each other open (pooled), so handshakes are
+  rare and steady-state cost is the symmetric encryption of each message.
+- **Files are read once, at startup.** Rotating a certificate means restarting the node; with
+  the same CA, the other nodes accept the new certificate at once (see the rotation runbook in
+  [operations.md](operations.md#runbook-rotate-certificates)).
+- **No mixed mode.** A node with TLS cannot gossip with a node without it, so all nodes of a
+  cluster must change mode together.
+
+TideDB uses the rustls library (TLS written in Rust) with the ring cryptography library.
+rustls flags ring as lacking a *post-quantum* key exchange, one that a future quantum computer
+could not break; TideDB accepts that for now, because the classic key exchange it uses
+(X25519 or P-256) is secure against today's attackers.
+
+TLS answers "who is this machine?", not "who is this user?": until authentication exists, any
+client that can reach the client port and trusts the CA can read and write.
+
+Code: `crates/tidedb-node/src/tls.rs` (certificates and configurations),
+`crates/tidedb-node/src/http.rs` (handshakes in the serve loop),
+`crates/tidedb-node/src/transport.rs` (calls to peers), `crates/tidedb-cli/src/certs.rs`
+(`tidedb certs`).

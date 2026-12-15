@@ -18,10 +18,11 @@ scripts/dev                              # a shell; then scripts/cluster.sh up f
 
 | Change touches | Also run |
 |---|---|
-| Dashboards, alerts, metrics, the chart or workflows | covered by `./check` (monitoring check, `helm lint`, actionlint) |
+| Dashboards, alerts, metrics, the chart or workflows | covered by `./check` (monitoring check, `helm lint`, chart render checks, actionlint) |
 | `Dockerfile` | `docker buildx build --load -t tidedb:local . && scripts/check-image.sh` |
 | `deploy/compose/` | `scripts/vm-check compose` (the compose check in a disposable test VM) |
-| `deploy/helm/` or Kubernetes behaviour | `scripts/vm-check k8s` (the kind end-to-end test in a disposable test VM) |
+| `deploy/helm/` or Kubernetes behaviour | `scripts/vm-check k8s` (the kind end-to-end test in a disposable test VM); for TLS, `scripts/vm-check k8s-tls` |
+| TLS (`tls.rs`, `http.rs`, `transport.rs`, the CLI's TLS) | `scripts/dev cargo test -p tidedb-node --test tls` and `-p tidedb-cli`; images: `scripts/check-image.sh` step 5 |
 | Replication, membership or repair | `scripts/dev cargo test -p tidedb-node --test chaos -- --ignored` |
 
 CI runs all of this on every pull request (see `.github/workflows/ci.yml`).
