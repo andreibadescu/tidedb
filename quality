@@ -31,6 +31,8 @@ security_checks() {
         cutoff=$(date -u +%F)
     fi
     CUTOFF=$cutoff scripts/check-dep-age.sh
+    # Licences, RustSec advisories and sources of every package in Cargo.lock (deny.toml).
+    cargo deny --locked check licenses advisories sources
 }
 
 (strict_lint)

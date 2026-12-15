@@ -1,0 +1,44 @@
+# Dependency policy, checked by `cargo deny check` in `./check security` and in CI.
+# See SECURITY.md ("Dependencies").
+
+[graph]
+# The platforms TideDB is built and run on (the image and the development container are Linux;
+# macOS runs the binaries too). Crates used only elsewhere (Windows, Android, wasm) are left out.
+targets = [
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+all-features = true
+
+[advisories]
+# The RustSec advisory database, kept in the development container's cache volume.
+db-path = "~/.cache/cargo-deny/advisory-dbs"
+# Vulnerabilities and unsound code always fail; so do unmaintained and yanked crates.
+unmaintained = "all"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Permissive licences only, each used by at least one crate in Cargo.lock. A new licence needs a
+# review and a line here.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.93
+unused-allowed-license = "deny"
+
+[sources]
+# Crates come from crates.io only: no other registry and no Git dependencies.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
