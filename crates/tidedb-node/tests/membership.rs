@@ -80,14 +80,17 @@ async fn mismatched_replication_factor_is_refused() {
 
 #[tokio::test]
 async fn a_node_waits_for_an_unavailable_seed() {
-    let free = || {
-        std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .to_string()
+    // Reserve the seed's addresses with bound sockets that do not listen yet: B's connections
+    // are refused, and no other node (in this or a parallel test) can take the ports, as it
+    // could if they were picked and released before A starts.
+    let reserve = || {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_reuseaddr(true).unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = socket.local_addr().unwrap().to_string();
+        (socket, addr)
     };
-    let (seed_client, seed_peer) = (free(), free());
+    let ((client_socket, seed_client), (peer_socket, seed_peer)) = (reserve(), reserve());
     let dir_b = tempfile::tempdir().unwrap();
     let mut cfg_b = test_config(dir_b.path());
     cfg_b.seeds = vec![seed_peer.clone()];
@@ -105,9 +108,12 @@ async fn a_node_waits_for_an_unavailable_seed() {
     cfg_a.listen = seed_client;
     cfg_a.peer_listen = seed_peer.clone();
     cfg_a.seeds = vec![seed_peer];
-    let mut node_a = RunningNode::start(cfg_a, StartOptions::default())
-        .await
-        .unwrap();
+    let opts_a = StartOptions {
+        client_socket: Some(client_socket),
+        peer_socket: Some(peer_socket),
+        ..Default::default()
+    };
+    let mut node_a = RunningNode::start(cfg_a, opts_a).await.unwrap();
     node_a.wait_started().await.unwrap();
     assert!(
         eventually(DEADLINE, || async { node_b.is_ready() }).await,

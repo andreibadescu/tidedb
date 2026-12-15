@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::Context;
 use tidedb_storage::{Engine, EngineOptions, StorageError, SyncMode};
 use tidedb_types::{Clock, Hlc, SystemClock};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -69,6 +69,11 @@ pub struct StartOptions {
     /// Peer client to use (tests pre-configure simulated partitions on it) [default: one
     /// built from the TLS settings].
     pub transport: Option<Arc<Transport>>,
+    /// Bound sockets to listen on instead of binding `listen` and `peer_listen`. A test
+    /// reserves an address with a bound socket that does not listen yet: connections to it
+    /// are refused, and no other test can take the port before the node starts.
+    pub client_socket: Option<TcpSocket>,
+    pub peer_socket: Option<TcpSocket>,
 }
 
 /// A configuration with its identity, TLS files and token file loaded: enough to set up
@@ -140,12 +145,8 @@ impl RunningNode {
             opts.transport = Some(Arc::new(Transport::with_tls(tls.peer_client.clone())));
         }
         let span = tracing::info_span!("node", id = logging::short(&identity.node_id.to_string()));
-        let client_listener = TcpListener::bind(&config.listen)
-            .await
-            .with_context(|| format!("cannot listen on {}", config.listen))?;
-        let peer_listener = TcpListener::bind(&config.peer_listen)
-            .await
-            .with_context(|| format!("cannot listen on {}", config.peer_listen))?;
+        let client_listener = listen(opts.client_socket.take(), &config.listen).await?;
+        let peer_listener = listen(opts.peer_socket.take(), &config.peer_listen).await?;
         let client_addr = client_listener.local_addr()?;
         let peer_addr = peer_listener.local_addr()?;
         let advertise = match &config.advertise {
@@ -325,6 +326,18 @@ impl RunningNode {
 }
 
 /// Says what authentication does not protect when TLS does not cover both APIs.
+/// Listens on `socket` if a test passed one, otherwise binds `addr`.
+async fn listen(socket: Option<TcpSocket>, addr: &str) -> anyhow::Result<TcpListener> {
+    match socket {
+        Some(socket) => socket
+            .listen(1024)
+            .context("cannot listen on the given socket"),
+        None => TcpListener::bind(addr)
+            .await
+            .with_context(|| format!("cannot listen on {addr}")),
+    }
+}
+
 fn warn_unprotected(tls: TlsMode) {
     if !tls.client() {
         tracing::warn!(
