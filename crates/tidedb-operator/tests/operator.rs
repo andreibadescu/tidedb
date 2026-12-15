@@ -641,9 +641,9 @@ async fn a_failed_decommission_is_reported_and_retried() {
     })
     .await;
     assert_eq!(
-        h.seen_by(0, &id).as_deref(),
-        Some("up"),
-        "the node stays up"
+        h.node(3).membership.me().status.as_str(),
+        "up",
+        "the node is up again"
     );
     h.node(3).transport.unblock_all();
     h.reconcile_until("3 stable replicas", |h| h.stable_at(3))
