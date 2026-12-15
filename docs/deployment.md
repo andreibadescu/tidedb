@@ -273,7 +273,7 @@ generated Secret was not changed by the upgrades. With `--auth` it installs with
 `auth.enabled=true`, gives the client pod the generated admin and monitor tokens, checks that a
 request without a token gets `401` and that the monitor token can read metrics but not write
 (`403`), adds a new token to the Secret's token file and waits until every pod accepts it
-without a restart, and at the end checks the failure counters and that the token Secret (with
+without a restart, checks that the refusals were counted, and at the end that the token Secret (with
 the added token) was not changed by the upgrades. `scripts/vm-check k8s-secure` and the second
 CI job run `--tls --auth`. Metrics are read with `tidedb metrics` inside each pod, which works
 in every mode (the API server's pod proxy would drop the token):
@@ -317,6 +317,18 @@ Run on 2026-12-15 with TLS (`scripts/vm-check all`: kind v0.33.0, Kubernetes v1.
 | Rolling restart under load | 9,926 writes, **0 failed, 0 lost** | 2,783 writes, **0 failed, 0 lost** |
 | Scale out to 4, in to 3 | 204 records handed over; 3 `up`, 1 `left` | 791 records handed over; 3 `up`, 1 `left` |
 | Metrics (pod proxy) | 9 `up` members summed over pods | 9 `up` members; 0 failed peer handshakes; generated Secret unchanged by the upgrades |
+
+Run on 2026-12-15 with TLS and authentication (`scripts/vm-check all`, then `scripts/vm-check
+k8s-secure` after a fix to the test itself; same versions and test VM):
+
+| Step | Plain (152 s) | TLS and authentication (239 s) |
+|---|---|---|
+| Install + `helm test` | round trip at `all` ok | round trip at `all` over HTTPS with the admin token ok; plain HTTP refused |
+| Authentication | | no token: `unauthorized (401)`; monitor token: metrics yes, put `forbidden (403)`; both counted; a token added to the Secret accepted by all 3 pods after 89 s, no pod restarted; TLS key mounted as owner 0, group 10001, mode 440 and accepted |
+| Delete a pod while writing | 300 writes, **0 failed**; 36 hints delivered; all readable | 300 writes, **0 failed**; 51 hints delivered; all readable |
+| Rolling restart under load | 10,879 writes, **0 failed, 0 lost** | 6,043 writes, **0 failed, 0 lost** |
+| Scale out to 4, in to 3 | 177 records handed over; 3 `up`, 1 `left` | 736 records handed over; 3 `up`, 1 `left` |
+| Metrics (`tidedb metrics` in the pods) | 9 `up` members summed over pods | 9 `up` members; 0 failed peer handshakes; token file valid on 3 pods; both generated Secrets (the token Secret with the added token) unchanged by the upgrades |
 
 ## Metrics reference
 
