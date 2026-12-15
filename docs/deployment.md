@@ -246,8 +246,8 @@ kubectl get tidedbcluster tidedb       # DESIRED, REPLICAS, READY, PHASE
 kubectl describe tidedbcluster tidedb  # status message and events
 ```
 
-The chart deploys a small operator (`tidedb-operator`, from the same image; images built from
-this repository contain it, the published 0.1.1 image predates it) and a
+The chart deploys a small operator (`tidedb-operator`, from the same image, which contains it
+from 0.2.0 on) and a
 `TideDBCluster` resource whose `spec.replicas` is `replicaCount`. The operator owns the
 StatefulSet's replica count:
 

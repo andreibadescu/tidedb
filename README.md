@@ -53,7 +53,7 @@ accepting reads and writes. When the node returns, the others catch it up automa
 
 | How | Command |
 |---|---|
-| Container (amd64 and arm64) | `docker run -e TIDEDB_ADVERTISE=localhost:7071 -p 127.0.0.1:7070:7070 ghcr.io/andreibadescu/tidedb:0.1.1` |
+| Container (amd64 and arm64) | `docker run -e TIDEDB_ADVERTISE=localhost:7071 -p 127.0.0.1:7070:7070 ghcr.io/andreibadescu/tidedb:0.2.0` |
 | Kubernetes | `helm install tidedb deploy/helm/tidedb` (from a clone of this repository) |
 | Local stack with monitoring | `cd deploy/compose && docker compose up -d --wait` |
 | From source | `scripts/dev cargo build --release` (in the development container; see [Development](#development)) |
@@ -95,8 +95,8 @@ scripts/vm-check k8s                  # full end-to-end test on kind, in a dispo
 ```
 
 With `--set operator.enabled=true`, lowering `replicaCount` later is safe: the operator
-decommissions nodes before their pods are removed. It needs an image that contains
-`tidedb-operator` (built from this repository; the published 0.1.1 image predates it).
+decommissions nodes before their pods are removed. The image contains `tidedb-operator` from
+0.2.0 on.
 
 ```bash
 helm upgrade tidedb deploy/helm/tidedb --reuse-values --set replicaCount=4   # with the operator: out
@@ -270,9 +270,6 @@ scripts/vm delete                               # clean up after --keep or an in
 Possible next steps, roughly in order of value. Each would be planned as an OpenSpec change
 first.
 
-- **A release that ships the operator.** Version 0.2.0: the multi-architecture image on GHCR
-  with `tidedb-operator` inside (the published 0.1.1 predates it), the chart's default image
-  pointing at it, and the changelog's Unreleased section closed.
 - **Backups and restore.** SSTables never change once written, so a node can take a snapshot
   almost for free: flush the memtable, then hard-link the current files into a snapshot
   directory. Next would come a cluster-wide `tidedb cluster snapshot`, copying snapshots off the

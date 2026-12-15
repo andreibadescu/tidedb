@@ -5,6 +5,8 @@ and the project uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
 ### Added
 
 - **TLS:** `--tls client|peer|all` serves the client API over HTTPS and makes the node-to-node
@@ -84,5 +86,7 @@ First release.
   dashboard, Helm chart with safe scale-in, CI/CD pipeline with image scanning, a kind
   end-to-end test and a nightly chaos test.
 
+[Unreleased]: https://github.com/andreibadescu/tidedb/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/andreibadescu/tidedb/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/andreibadescu/tidedb/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/andreibadescu/tidedb/releases/tag/v0.1.0
