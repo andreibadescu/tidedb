@@ -265,6 +265,33 @@ scripts/vm-check k8s-secure                     # the kind end-to-end test with 
 scripts/vm delete                               # clean up after --keep or an interrupted run
 ```
 
+## Roadmap
+
+Possible next steps, roughly in order of value. Each would be planned as an OpenSpec change
+first.
+
+- **A release that ships the operator.** Version 0.2.0: the multi-architecture image on GHCR
+  with `tidedb-operator` inside (the published 0.1.1 predates it), the chart's default image
+  pointing at it, and the changelog's Unreleased section closed.
+- **Backups and restore.** SSTables never change once written, so a node can take a snapshot
+  almost for free: flush the memtable, then hard-link the current files into a snapshot
+  directory. Next would come a cluster-wide `tidedb cluster snapshot`, copying snapshots off the
+  nodes (to object storage), and restoring them into a new cluster, with a test that restores
+  and reads every key back. The operator could schedule snapshots.
+- **Paged scans by token range.** Records are stored in hash order (by token, then key), so
+  queries in key order across the cluster do not fit the design. A paged scan over the ring
+  does: list or export every key one token range at a time, from a quorum of replicas, with a
+  cursor to resume. That covers exports and "visit every key". Ordered range queries and
+  secondary indexes would need another way of partitioning data and stay out of scope.
+- **Zone-aware replicas, then several regions.** First, place the N copies of a key in
+  different racks or zones, so that losing a whole zone keeps every key readable. Then
+  replication across regions: a replication factor per region and a consistency level that
+  waits only for a quorum of the replicas in the coordinator's region, with hints and repair
+  carrying writes between regions.
+- **Operations.** Metrics and leader election for the operator, node certificates reloaded
+  without a restart, and rolling upgrades of the on-disk format (each data directory already
+  records its format version, so a node could read the old format while writing the new one).
+
 ## License
 
 Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
