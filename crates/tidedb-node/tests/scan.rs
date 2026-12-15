@@ -175,6 +175,32 @@ async fn invalid_scan_parameters_are_refused() {
 }
 
 #[tokio::test]
+async fn keys_that_are_not_utf8_are_returned_in_base64() {
+    let c = TestCluster::start(1).await;
+    // Only possible by loading crafted records: API keys arrive in the URL path as UTF-8.
+    c.node(0)
+        .storage
+        .put(Record::put(
+            vec![0xff, b'k'],
+            "binary key",
+            Timestamp::new(5, 0, 1),
+        ))
+        .unwrap();
+    assert_eq!(c.client(0).put("text", "v", None).await.status, 200);
+    let (records, _) = scan_all(&c.client(0), None, "").await;
+    assert_eq!(records.len(), 2);
+    let binary = records
+        .iter()
+        .find(|r| r.get("key").is_none())
+        .expect("a record without key");
+    assert_eq!(binary["key_base64"], "/2s=");
+    assert_eq!(value_of(binary), b"binary key");
+    let text = records.iter().find(|r| r["key"] == "text").unwrap();
+    assert!(text.get("key_base64").is_none());
+    c.shutdown().await;
+}
+
+#[tokio::test]
 async fn scan_at_all_returns_the_newest_version() {
     let c = TestCluster::start(3).await;
     let keys: Vec<String> = (0..30).map(|i| format!("k{i}")).collect();

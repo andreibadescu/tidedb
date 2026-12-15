@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use anyhow::{Context, anyhow};
 use clap::{Args, Parser, Subcommand};
-use tidedb_types::api::{ClusterStatus, ErrorResponse};
+use tidedb_types::api::{ClusterStatus, ErrorResponse, ScanResponse};
 
 #[derive(Parser)]
 #[command(
@@ -81,6 +81,22 @@ enum Command {
     /// Delete a key.
     Delete {
         key: String,
+        #[command(flatten)]
+        level: Level,
+    },
+    /// Print every key of the cluster, in token order (which looks random), a page at a time:
+    /// one JSON line per key, {"key", "value" (base64), "timestamp"}, or one key per line.
+    Scan {
+        /// Print only the keys, one per line (a key that is not UTF-8 as `base64:` and its
+        /// base64).
+        #[arg(long)]
+        keys_only: bool,
+        /// Records per page, 1 to 10000.
+        #[arg(long, default_value_t = 1_000, value_parser = clap::value_parser!(u32).range(1..=10_000))]
+        limit: u32,
+        /// Continue from this cursor, as printed when a scan fails.
+        #[arg(long)]
+        cursor: Option<String>,
         #[command(flatten)]
         level: Level,
     },
@@ -465,6 +481,19 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
             eprintln!("ok: deleted {key}");
             Ok(Outcome::Ok)
         }
+        Command::Scan {
+            keys_only,
+            limit,
+            cursor,
+            level,
+        } => {
+            let options = ScanOptions {
+                keys_only,
+                limit,
+                consistency: level.consistency,
+            };
+            scan(&api, &options, cursor).await
+        }
         Command::Cluster(cmd) => cluster(&api, cmd).await,
         Command::Health => {
             let (status, _) = api
@@ -490,6 +519,80 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
             unreachable!("handled above")
         }
     }
+}
+
+struct ScanOptions {
+    keys_only: bool,
+    limit: u32,
+    consistency: Option<String>,
+}
+
+/// The cursor of the start of the ring, printed when the first page of a scan fails.
+const SCAN_START: &str = "0000000000000000";
+
+/// Requests pages until `next` is null, printing each page as it arrives, so memory does not
+/// grow with the cluster. If a page fails, the lines printed so far are valid and the error
+/// says which cursor to resume from.
+async fn scan(api: &Api, options: &ScanOptions, cursor: Option<String>) -> anyhow::Result<Outcome> {
+    let mut out = std::io::BufWriter::new(std::io::stdout());
+    let mut cursor = cursor;
+    loop {
+        let page = match scan_page(api, options, cursor.as_deref()).await {
+            Ok(page) => page,
+            Err(e) => {
+                out.flush()?;
+                let resume = cursor.as_deref().unwrap_or(SCAN_START);
+                return Err(anyhow!("{e:#}\nresume with --cursor {resume}"));
+            }
+        };
+        for record in &page.records {
+            if options.keys_only {
+                match (&record.key, &record.key_base64) {
+                    (Some(key), _) => writeln!(out, "{key}")?,
+                    (None, Some(b64)) => writeln!(out, "base64:{b64}")?,
+                    (None, None) => anyhow::bail!("the node returned a record without a key"),
+                }
+            } else {
+                serde_json::to_writer(&mut out, record)?;
+                out.write_all(b"\n")?;
+            }
+        }
+        out.flush()?;
+        match page.next {
+            Some(next) => cursor = Some(next),
+            None => return Ok(Outcome::Ok),
+        }
+    }
+}
+
+fn scan_url(base: &str, options: &ScanOptions, cursor: Option<&str>) -> String {
+    let mut url = format!("{base}/v1/scan?limit={}", options.limit);
+    if let Some(c) = cursor {
+        url.push_str("&cursor=");
+        url.push_str(&encode_key(c));
+    }
+    if let Some(c) = &options.consistency {
+        url.push_str("&consistency=");
+        url.push_str(&encode_key(c));
+    }
+    if options.keys_only {
+        url.push_str("&values=false");
+    }
+    url
+}
+
+async fn scan_page(
+    api: &Api,
+    options: &ScanOptions,
+    cursor: Option<&str>,
+) -> anyhow::Result<ScanResponse> {
+    let (status, body) = api
+        .send(api.http.get(scan_url(&api.base, options, cursor)))
+        .await?;
+    if status != 200 {
+        return Err(api.error(status, &body));
+    }
+    serde_json::from_slice(&body).context("the node's scan page is not valid JSON")
 }
 
 async fn cluster(api: &Api, cmd: ClusterCommand) -> anyhow::Result<Outcome> {

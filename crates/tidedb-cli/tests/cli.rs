@@ -694,3 +694,179 @@ async fn metrics_command_prints_the_exposition() {
     assert!(out.stderr.contains("unauthorized"), "{}", out.stderr);
     c.shutdown().await;
 }
+
+/// Writes 100 keys at `all` through node 0 (one with a value that is not UTF-8) and deletes
+/// every tenth. Returns each live key with its value and timestamp.
+async fn hundred_keys(c: &Cluster) -> std::collections::BTreeMap<String, (Vec<u8>, String)> {
+    use tidedb_types::Consistency;
+    let node = c.nodes[0].node().unwrap();
+    let mut live = std::collections::BTreeMap::new();
+    for i in 0..100 {
+        let key = format!("item:{i}");
+        let value = if i == 7 {
+            vec![0xff, 0x00, b'\n', 0xfe]
+        } else {
+            format!("value {i}").into_bytes()
+        };
+        let out = node
+            .write(
+                key.clone().into_bytes(),
+                Some(value.clone()),
+                Consistency::All,
+            )
+            .await
+            .unwrap();
+        live.insert(key, (value, out.ts.to_string()));
+    }
+    for i in (0..100).step_by(10) {
+        let key = format!("item:{i}");
+        node.write(key.clone().into_bytes(), None, Consistency::All)
+            .await
+            .unwrap();
+        live.remove(&key);
+    }
+    live
+}
+
+#[tokio::test]
+async fn scan_exports_every_key() {
+    use base64::Engine as _;
+    let c = Cluster::start(3).await;
+    let live = hundred_keys(&c).await;
+    let node = c.addr(1);
+    let out = tidedb(&node, &["scan", "--limit", "7"], None).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    assert_eq!(lines.len(), 90);
+    let mut seen = std::collections::BTreeMap::new();
+    let mut order = Vec::new();
+    for line in &lines {
+        let record: serde_json::Value = serde_json::from_str(line).unwrap();
+        let key = record["key"].as_str().unwrap().to_string();
+        let value = base64::engine::general_purpose::STANDARD
+            .decode(record["value"].as_str().unwrap())
+            .unwrap();
+        let ts = record["timestamp"].as_str().unwrap().to_string();
+        order.push(key.clone());
+        assert!(seen.insert(key, (value, ts)).is_none(), "{line} twice");
+    }
+    assert_eq!(seen, live);
+    assert_eq!(
+        seen["item:7"].0,
+        vec![0xff, 0x00, b'\n', 0xfe],
+        "binary values survive"
+    );
+    let keys_only = tidedb(&node, &["scan", "--keys-only", "--limit", "7"], None).await;
+    assert_eq!(keys_only.code, 0, "{}", keys_only.stderr);
+    assert_eq!(keys_only.stdout.lines().collect::<Vec<_>>(), order);
+    // Invalid options are refused before or by the node.
+    let out = tidedb(&node, &["scan", "--limit", "0"], None).await;
+    assert_ne!(out.code, 0);
+    let out = tidedb(&node, &["scan", "--cursor", "xyz"], None).await;
+    assert_eq!(out.code, 1);
+    assert!(out.stderr.contains("invalid_request"), "{}", out.stderr);
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn keys_only_prints_binary_keys_in_base64() {
+    use tidedb_types::Consistency;
+    let c = Cluster::start(1).await;
+    let node = c.nodes[0].node().unwrap();
+    node.write(vec![0xff, b'k'], Some(b"v".to_vec()), Consistency::One)
+        .await
+        .unwrap();
+    let out = tidedb(&c.addr(0), &["scan", "--keys-only"], None).await;
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (0, "base64:/2s=\n"),
+        "{}",
+        out.stderr
+    );
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn failed_scan_prints_the_cursor_to_resume_from() {
+    let c = Cluster::start(3).await;
+    let live = hundred_keys(&c).await;
+    let node = c.addr(0);
+    // Node 0 cannot reach node 2, so a scan at `all` through node 0 fails.
+    let coordinator = c.nodes[0].node().unwrap();
+    let peer = coordinator
+        .membership
+        .peer_addr(c.nodes[2].node_id)
+        .unwrap();
+    coordinator.transport.block(&peer);
+    let out = tidedb(
+        &node,
+        &["scan", "--consistency", "all", "--limit", "7"],
+        None,
+    )
+    .await;
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    assert!(
+        out.stderr.contains("insufficient_replicas"),
+        "{}",
+        out.stderr
+    );
+    let cursor = out
+        .stderr
+        .lines()
+        .find_map(|l| l.strip_prefix("resume with --cursor "))
+        .unwrap_or_else(|| panic!("no resume hint in {}", out.stderr))
+        .to_string();
+    let printed = out.stdout.lines().count();
+    // Once node 2 is reachable again, the cursor continues where the scan stopped.
+    coordinator.transport.unblock_all();
+    let out = tidedb(
+        &node,
+        &["scan", "-c", "all", "--keys-only", "--cursor", &cursor],
+        None,
+    )
+    .await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(printed + out.stdout.lines().count(), live.len());
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn scan_failing_after_some_pages_keeps_the_printed_lines() {
+    use axum::extract::RawQuery;
+    use axum::http::StatusCode;
+    // A node that serves one page, then fails.
+    let app = axum::Router::new().route(
+        "/v1/scan",
+        axum::routing::get(|RawQuery(query): RawQuery| async move {
+            let query = query.unwrap_or_default();
+            if !query.contains("cursor=") {
+                (
+                    StatusCode::OK,
+                    r#"{"records":[{"key":"a","value":"YQ==","timestamp":"1.0.1"},{"key":"b","value":"Yg==","timestamp":"2.0.1"}],"next":"00000000000000ff.62"}"#,
+                )
+            } else {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    r#"{"error":{"code":"insufficient_replicas","message":"scan of tokens 0000000000000100 to 00000000000fffff: 3 replicas required, 2 answered"}}"#,
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let out = tidedb(&addr, &["scan", "-c", "all"], None).await;
+    assert_eq!(out.code, 1);
+    assert_eq!(
+        out.stdout,
+        "{\"key\":\"a\",\"value\":\"YQ==\",\"timestamp\":\"1.0.1\"}\n{\"key\":\"b\",\"value\":\"Yg==\",\"timestamp\":\"2.0.1\"}\n"
+    );
+    assert!(
+        out.stderr.contains("insufficient_replicas (503)")
+            && out
+                .stderr
+                .ends_with("resume with --cursor 00000000000000ff.62\n"),
+        "{}",
+        out.stderr
+    );
+}
