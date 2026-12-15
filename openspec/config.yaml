@@ -1,7 +1,8 @@
 schema: spec-driven
 
 context: |
-  Portfolio project: a distributed, Dynamo-style NoSQL key-value database written in Rust.
+  Portfolio project: a distributed, leaderless NoSQL key-value database written in Rust
+  (consistent hashing, replication with quorum reads and writes).
   Docs and designs are written for readers new to databases: every design decision is
   explained in plain words (what the concept is, why it is needed, the trade-off).
   Target: Rust stable (1.100+), Cargo workspace, runs on macOS and Linux.

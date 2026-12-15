@@ -1,7 +1,7 @@
 # AGENTS.md
 
-Guidance for coding agents (and humans) working on TideDB: a distributed, Dynamo-style
-key-value database in Rust. See CONTRIBUTING.md for the full workflow.
+Guidance for coding agents (and humans) working on TideDB: a distributed, leaderless
+key-value database in Rust (consistent hashing, replication with quorum reads and writes). See CONTRIBUTING.md for the full workflow.
 
 ## Layout
 

@@ -57,7 +57,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 FROM ${RUNTIME_IMAGE}
 ARG VERSION=0.1.1
 LABEL org.opencontainers.image.title="TideDB" \
-      org.opencontainers.image.description="A distributed, Dynamo-style key-value database written in Rust" \
+      org.opencontainers.image.description="A distributed, leaderless key-value database written in Rust" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0"
 # Apply Debian security updates: the pinned base image is a snapshot, and the image scan in CI

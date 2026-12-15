@@ -2,11 +2,11 @@
 
 [![CI](https://github.com/andreibadescu/tidedb/actions/workflows/ci.yml/badge.svg)](https://github.com/andreibadescu/tidedb/actions/workflows/ci.yml)
 
-**A distributed, Dynamo-style key-value database written in Rust from scratch.** It uses the
-same design as Amazon DynamoDB, Apache Cassandra and Riak:
+**A distributed, leaderless key-value database written in Rust from scratch.** Every node runs
+the same code and any node can serve any request:
 
-- data partitioned over a hash ring
-- replicated N times with tunable consistency
+- data partitioned over a consistent-hash ring
+- replicated N times, with quorum reads and writes and per-request consistency
 - kept in sync by gossip, hinted handoff, read repair and Merkle-tree anti-entropy
 - stored in a crash-safe LSM-tree engine
 
