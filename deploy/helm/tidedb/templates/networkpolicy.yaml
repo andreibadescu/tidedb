@@ -19,6 +19,15 @@ spec:
       ports:
         - port: peer
         - port: http
+    {{- if .Values.operator.enabled }}
+    # The operator reads the member list and decommissions nodes.
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "tidedb.operatorSelectorLabels" . | nindent 14 }}
+      ports:
+        - port: http
+    {{- end }}
     # Client API and /metrics.
     - ports:
         - port: http

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Renders the Helm chart and checks the output: plain with every optional feature, TLS and
-# authentication each with a generated and with an existing Secret, and both together. `helm
-# lint` checks syntax; this checks that the settings reach the manifests.
+# authentication each with a generated and with an existing Secret, both together, and the
+# operator. `helm lint` checks syntax; this checks that the settings reach the manifests.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 chart=deploy/helm/tidedb
@@ -21,6 +21,10 @@ done
 for s in "TIDEDB_TLS" "scheme: HTTPS" "scheme: https" "kind: Secret" "/etc/tidedb/tls" \
          "TIDEDB_AUTH_TOKENS" "TIDEDB_TOKEN_FILE" "/etc/tidedb/auth" "authorization:"; do
   lacks "$plain" "$s" "without TLS and authentication"
+done
+for s in "kind: TideDBCluster" "kind: Role" "kind: RoleBinding" "kind: ServiceAccount" "kind: Deployment" \
+         "tidedb-operator"; do
+  lacks "$plain" "$s" "without the operator"
 done
 echo "ok: every optional feature, plain HTTP"
 
@@ -97,3 +101,63 @@ done
 [[ $(count "$both" "secretName: tidedb-tls") == 2 && $(count "$both" "secretName: tidedb-auth") == 2 ]] ||
   fail "TLS and authentication: expected the pods and the test pod to mount both Secrets"
 echo "ok: TLS and authentication together"
+
+# The operator, with TLS, authentication and the NetworkPolicy.
+op=$(render --set operator.enabled=true --set tls.enabled=true --set auth.enabled=true \
+  --set networkPolicy.enabled=true --set replicaCount=5)
+doc() { # the rendered document of kind $2 named $3 (top-level kind, metadata.name)
+  awk -v k="kind: $2" -v n="metadata:\n  name: $3" \
+    'BEGIN { RS = "\n---\n" } index("\n" $0 "\n", "\n" k "\n") && index($0 "\n", n "\n")' <<<"$1"
+}
+cluster=$(doc "$op" TideDBCluster tidedb)
+for s in "apiVersion: tidedb.andreibadescu.com/v1alpha1" "replicas: 5" "statefulSet: tidedb"; do
+  has "$cluster" "$s" "TideDBCluster"
+done
+grep -A3 '^spec:' <<<"$(doc "$op" StatefulSet tidedb)" | grep -qx '  replicas: 5' ||
+  fail "statefulset: without a live StatefulSet the replica count should be replicaCount"
+deploy=$(doc "$op" Deployment tidedb-operator)
+for s in "replicas: 1" "type: Recreate" "serviceAccountName: tidedb-operator" "command: [tidedb-operator, run]" \
+         "runAsNonRoot: true" "readOnlyRootFilesystem: true" "allowPrivilegeEscalation: false" \
+         "type: RuntimeDefault" "value: \"https://tidedb.\$(POD_NAMESPACE).svc:7070\"" \
+         "value: /etc/tidedb/tls/ca.crt" "value: /etc/tidedb/auth/admin-token" \
+         "app.kubernetes.io/name: tidedb-operator"; do
+  has "$deploy" "$s" "operator Deployment"
+done
+# Only ca.crt and admin-token from the Secrets.
+[[ $(grep -c -- '- key: ' <<<"$deploy") == 2 ]] || fail "operator Deployment: expected exactly two Secret keys"
+has "$deploy" "- key: ca.crt" "operator Deployment"
+has "$deploy" "- key: admin-token" "operator Deployment"
+for s in "tls.key" "key: tokens" "monitor-token" "subPath:"; do
+  lacks "$deploy" "$s" "operator Deployment"
+done
+if grep -qx ' *app.kubernetes.io/name: tidedb' <<<"$deploy"; then
+  fail "operator Deployment: carries the nodes' name label (the Services would select it)"
+fi
+role=$(doc "$op" Role tidedb-operator)
+rules=$(awk '/^rules:/ { on = 1; next } on && !/^ *#/' <<<"$role" | tr '\n' ' ' | tr -s ' ')
+want="- apiGroups: [tidedb.andreibadescu.com] resources: [tidedbclusters] resourceNames: [tidedb] verbs: [get, list, watch] \
+- apiGroups: [tidedb.andreibadescu.com] resources: [tidedbclusters/status] resourceNames: [tidedb] verbs: [get, patch] \
+- apiGroups: [apps] resources: [statefulsets] resourceNames: [tidedb] verbs: [get, list, watch] \
+- apiGroups: [apps] resources: [statefulsets/scale] resourceNames: [tidedb] verbs: [get, patch] \
+- apiGroups: [\"\"] resources: [persistentvolumeclaims] verbs: [list, delete] \
+- apiGroups: [events.k8s.io] resources: [events] verbs: [create, patch] "
+[[ ${rules# } == "$want" ]] || fail "operator Role: unexpected rules: $rules"
+binding=$(doc "$op" RoleBinding tidedb-operator)
+for s in "kind: Role" "name: tidedb-operator" "kind: ServiceAccount" "namespace: default"; do
+  has "$binding" "$s" "operator RoleBinding"
+done
+has "$(doc "$op" ServiceAccount tidedb-operator)" "kind: ServiceAccount" "operator ServiceAccount"
+policy=$(doc "$op" NetworkPolicy tidedb)
+grep -B1 -A6 'app.kubernetes.io/name: tidedb-operator' <<<"$policy" | grep -qF -- "- port: http" ||
+  fail "NetworkPolicy: the operator is not admitted to the client port"
+# The nodes' Services, PDB and NetworkPolicy select only TideDB pods, never the operator.
+for kind in Service PodDisruptionBudget; do
+  lacks "$(awk -v k="kind: $kind" 'BEGIN { RS = "\n---\n" } index("\n" $0 "\n", "\n" k "\n")' <<<"$op")" \
+    "tidedb-operator" "$kind"
+done
+plainop=$(render --set operator.enabled=true --show-only templates/operator.yaml)
+lacks "$plainop" "volumes:" "operator without TLS and authentication"
+has "$plainop" "value: \"http://tidedb.\$(POD_NAMESPACE).svc:7070\"" "operator without TLS"
+crds=$(helm show crds "$chart")
+has "$crds" "name: tidedbclusters.tidedb.andreibadescu.com" "chart CRDs"
+echo "ok: the operator with TLS, authentication and the NetworkPolicy, and the CRD"

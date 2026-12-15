@@ -1,5 +1,6 @@
 # Number of TideDB nodes. Keep it at least cluster.replicationFactor.
-# To scale DOWN, use scripts/k8s-scale-down.sh: it decommissions nodes before removing pods.
+# With operator.enabled, lowering it scales in safely: the operator decommissions nodes before
+# removing their pods. Without the operator, scale DOWN with scripts/k8s-scale-down.sh.
 replicaCount: 3
 
 image:
@@ -124,6 +125,21 @@ auth:
   # upgrades. Add or revoke tokens by editing the `tokens` key of the Secret: the nodes pick the
   # change up without a restart, once the kubelet refreshes the volume (about a minute or two).
   existingSecret: ""
+
+# The TideDB operator, one per release: it owns the StatefulSet's replica count through a
+# TideDBCluster resource (spec.replicas = replicaCount), so lowering replicaCount decommissions
+# nodes one at a time before their pods are removed, and deletes their volume claims. It uses
+# the CA certificate and the admin token when TLS and authentication are on. The resource's
+# CRD is in the chart's crds/ directory, which Helm installs once and never upgrades (installing
+# it needs cluster-wide rights; use `helm install --skip-crds` without the operator).
+operator:
+  enabled: false
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
 
 metrics:
   # prometheus.io/* annotations for annotation-based scraping. With auth.enabled the scraper

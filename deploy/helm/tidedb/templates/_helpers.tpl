@@ -61,3 +61,22 @@ app.kubernetes.io/component: database
 {{- define "tidedb.scheme" -}}
 {{- if .Values.tls.enabled }}https{{ else }}http{{ end }}
 {{- end }}
+
+{{/* The operator's Deployment, ServiceAccount and Role. */}}
+{{- define "tidedb.operatorName" -}}
+{{- printf "%s-operator" (include "tidedb.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{/* Distinct from the nodes' labels, so the Services, the PDB and the NetworkPolicy never select the operator. */}}
+{{- define "tidedb.operatorSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "tidedb.name" . }}-operator
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
+{{- define "tidedb.operatorLabels" -}}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
+{{ include "tidedb.operatorSelectorLabels" . }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+app.kubernetes.io/component: operator
+{{- end }}

@@ -23,6 +23,13 @@ Use it from your machine:
 {{- end }}
   tidedb put hello world && tidedb get hello
 
+{{- if .Values.operator.enabled }}
+Scale:      helm upgrade {{ .Release.Name }} <chart> --reuse-values --set replicaCount=N
+            (the operator decommissions nodes before it removes their pods)
+Progress:   kubectl -n {{ .Release.Namespace }} get tidedbcluster {{ include "tidedb.fullname" . }}
+{{- else }}
 Scale out:  helm upgrade {{ .Release.Name }} <chart> --reuse-values --set replicaCount=N
 Scale in:   scripts/k8s-scale-down.sh {{ include "tidedb.fullname" . }} N -n {{ .Release.Namespace }}
-            (decommissions nodes first; plain "kubectl scale" down would look like node failures)
+            (decommissions nodes first; plain "kubectl scale" down would look like node failures;
+            with operator.enabled=true lowering replicaCount does this automatically)
+{{- end }}

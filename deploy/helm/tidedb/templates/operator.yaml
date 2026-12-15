@@ -1,0 +1,176 @@
+{{- if .Values.operator.enabled }}
+{{- $fullname := include "tidedb.fullname" . -}}
+{{- $operator := include "tidedb.operatorName" . -}}
+# The TideDB operator: owns the StatefulSet's replica count through the TideDBCluster below, so
+# lowering replicaCount decommissions nodes before their pods are removed (docs/deployment.md).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $operator }}
+  labels:
+    {{- include "tidedb.operatorLabels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $operator }}
+  labels:
+    {{- include "tidedb.operatorLabels" . | nindent 4 }}
+rules:
+  # Read the wanted state of this release's cluster and report on it.
+  - apiGroups: [tidedb.andreibadescu.com]
+    resources: [tidedbclusters]
+    resourceNames: [{{ $fullname }}]
+    verbs: [get, list, watch]
+  - apiGroups: [tidedb.andreibadescu.com]
+    resources: [tidedbclusters/status]
+    resourceNames: [{{ $fullname }}]
+    verbs: [get, patch]
+  # Read the StatefulSet, and change only its replica count (never the pod template).
+  - apiGroups: [apps]
+    resources: [statefulsets]
+    resourceNames: [{{ $fullname }}]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [statefulsets/scale]
+    resourceNames: [{{ $fullname }}]
+    verbs: [get, patch]
+  # Delete the volume claim of a removed pod (a Role cannot name claims in advance).
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [list, delete]
+  # Report each step as an event on the TideDBCluster.
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $operator }}
+  labels:
+    {{- include "tidedb.operatorLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $operator }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $operator }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $operator }}
+  labels:
+    {{- include "tidedb.operatorLabels" . | nindent 4 }}
+spec:
+  # One operator at a time: Recreate stops the old pod before the new one starts.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "tidedb.operatorSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "tidedb.operatorSelectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $operator }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: operator
+          image: {{ include "tidedb.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [tidedb-operator, run]
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          env:
+            - name: TIDEDB_OPERATOR_CLUSTER
+              value: {{ $fullname }}
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            # The client Service: the operator reads the member list through it.
+            - name: TIDEDB_NODE
+              value: "{{ include "tidedb.scheme" . }}://{{ $fullname }}.$(POD_NAMESPACE).svc:{{ .Values.service.port }}"
+            - name: TIDEDB_LOG_FORMAT
+              value: {{ .Values.config.logFormat | quote }}
+            - name: TIDEDB_LOG_LEVEL
+              value: {{ .Values.config.logLevel | quote }}
+            {{- if .Values.tls.enabled }}
+            - name: TIDEDB_CA_CERT
+              value: {{ include "tidedb.tlsDir" . }}/ca.crt
+            {{- end }}
+            {{- if .Values.auth.enabled }}
+            - name: TIDEDB_TOKEN_FILE
+              value: {{ include "tidedb.authDir" . }}/admin-token
+            {{- end }}
+          resources:
+            {{- toYaml .Values.operator.resources | nindent 12 }}
+          {{- if or .Values.tls.enabled .Values.auth.enabled }}
+          volumeMounts:
+            {{- if .Values.tls.enabled }}
+            - name: tls
+              mountPath: {{ include "tidedb.tlsDir" . }}
+              readOnly: true
+            {{- end }}
+            {{- if .Values.auth.enabled }}
+            - name: auth
+              mountPath: {{ include "tidedb.authDir" . }}
+              readOnly: true
+            {{- end }}
+          {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if or .Values.tls.enabled .Values.auth.enabled }}
+      # Only the CA certificate and the admin token, never the keys or the token file.
+      volumes:
+        {{- if .Values.tls.enabled }}
+        - name: tls
+          secret:
+            secretName: {{ include "tidedb.tlsSecret" . }}
+            defaultMode: 0440
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
+        {{- if .Values.auth.enabled }}
+        - name: auth
+          secret:
+            secretName: {{ include "tidedb.authSecret" . }}
+            defaultMode: 0440
+            items:
+              - key: admin-token
+                path: admin-token
+        {{- end }}
+      {{- end }}
+---
+apiVersion: tidedb.andreibadescu.com/v1alpha1
+kind: TideDBCluster
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "tidedb.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  statefulSet: {{ $fullname }}
+{{- end }}

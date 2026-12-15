@@ -11,7 +11,14 @@ metadata:
   labels:
     {{- include "tidedb.labels" . | nindent 4 }}
 spec:
+  {{- if .Values.operator.enabled }}
+  {{- /* The operator owns the replica count: on upgrade keep the live value, so Helm itself
+         never removes a pod; on install start with replicaCount. */}}
+  {{- $live := lookup "apps/v1" "StatefulSet" .Release.Namespace $fullname }}
+  replicas: {{ if $live }}{{ int $live.spec.replicas }}{{ else }}{{ .Values.replicaCount }}{{ end }}
+  {{- else }}
   replicas: {{ .Values.replicaCount }}
+  {{- end }}
   serviceName: {{ $peer }}
   podManagementPolicy: {{ .Values.podManagementPolicy }}
   updateStrategy:
