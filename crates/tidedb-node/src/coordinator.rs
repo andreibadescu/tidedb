@@ -1,8 +1,9 @@
 //! The coordinator: any node can take any request and talk to the key's replicas.
 //!
 //! Writes go to every replica in parallel; the client gets an answer as soon as the
-//! consistency level is met (`one` = 1, `quorum` = majority, `all` = N). Reads ask every live
-//! replica, answer once enough have replied, return the newest version, and quietly fix
+//! consistency level is met (`one` = 1, `quorum` = majority, `all` = N, `local_quorum` = a
+//! majority of the replicas in the coordinator's region). Reads ask every live replica that
+//! counts, answer once enough have replied, return the newest version, and quietly fix
 //! replicas that answered with an older one (read repair).
 //!
 //! Quorums are strict: only the key's real replicas count, never stand-ins. That keeps the
@@ -18,6 +19,7 @@ use uuid::Uuid;
 use crate::error::RequestError;
 use crate::node::{Node, WriteOutcome};
 use crate::protocol::{READ, ReadReply, ReplicaRead, ReplicaWrite, WRITE, WriteAck};
+use crate::ring::Ring;
 use crate::transport::PeerError;
 
 /// Who must store a key: replicas count towards the consistency level; pending owners
@@ -25,6 +27,37 @@ use crate::transport::PeerError;
 pub struct Placement {
     pub replicas: Vec<Uuid>,
     pub pending: Vec<Uuid>,
+}
+
+/// The replicas whose answers count towards `cl`, and how many of them must answer. At
+/// `local_quorum` only the replicas in `region` (the coordinator's) count; with none there the
+/// request cannot succeed, so it fails as unavailable and says why.
+pub(crate) fn voters(
+    cl: Consistency,
+    replicas: &[Uuid],
+    ring: &Ring,
+    region: &str,
+) -> Result<(Vec<Uuid>, usize), RequestError> {
+    if cl != Consistency::LocalQuorum {
+        return Ok((replicas.to_vec(), cl.required(replicas.len())));
+    }
+    let local: Vec<Uuid> = replicas
+        .iter()
+        .copied()
+        .filter(|r| ring.region_of(*r) == region)
+        .collect();
+    if local.is_empty() {
+        let name = if region.is_empty() {
+            "the nodes without a region".to_string()
+        } else {
+            format!("region '{region}'")
+        };
+        return Err(RequestError::Unavailable(format!(
+            "local_quorum counts only this node's region, and {name} holds no replica of this key; use quorum, or send the request to a node in a region that holds copies"
+        )));
+    }
+    let required = cl.required(local.len());
+    Ok((local, required))
 }
 
 impl Node {
@@ -39,6 +72,20 @@ impl Node {
             .filter(|id| !replicas.contains(id))
             .collect();
         Placement { replicas, pending }
+    }
+
+    /// [`voters`] for this node's region and current ring.
+    pub(crate) fn voters(
+        &self,
+        cl: Consistency,
+        replicas: &[Uuid],
+    ) -> Result<(Vec<Uuid>, usize), RequestError> {
+        voters(
+            cl,
+            replicas,
+            &self.membership.current_ring(),
+            &self.config.region,
+        )
     }
 
     /// Sends records to one replica (or stores them locally if the replica is this node).
@@ -145,12 +192,12 @@ impl Node {
                 "no node owns this key yet; the cluster is still forming".into(),
             ));
         }
-        let required = cl.required(replicas.len());
+        let (voters, required) = self.voters(cl, &replicas)?;
         let timeout = self.config.request_timeout();
         let (tx, mut rx) = mpsc::unbounded_channel::<bool>();
         let mut outstanding = 0usize;
         for target in replicas.iter().copied().chain(pending.iter().copied()) {
-            let counts = replicas.contains(&target);
+            let counts = voters.contains(&target);
             if target != self.id && !self.membership.is_alive(target) {
                 // Known to be down: keep a hint and deliver it when the node is back.
                 self.store_hint(target, record.clone());
@@ -212,12 +259,13 @@ impl Node {
                 "no node owns this key yet; the cluster is still forming".into(),
             ));
         }
-        let required = cl.required(replicas.len());
+        // At local_quorum only the replicas in this node's region are asked.
+        let (voters, required) = self.voters(cl, &replicas)?;
         let timeout = self.config.request_timeout();
         let (tx, mut rx) =
             mpsc::unbounded_channel::<(Uuid, Result<Option<Record>, RequestError>)>();
         let mut outstanding = 0usize;
-        for target in replicas.iter().copied() {
+        for target in voters.iter().copied() {
             if target != self.id && !self.membership.is_alive(target) {
                 continue;
             }
@@ -336,4 +384,56 @@ impl Node {
 
 fn peer_error(e: PeerError) -> RequestError {
     RequestError::Unavailable(e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ring::{Location, Replication, tokens_for};
+
+    #[test]
+    fn local_quorum_counts_only_the_coordinators_region() {
+        let ids: Vec<Uuid> = (1..=6).map(Uuid::from_u128).collect();
+        let ring = Ring::with_locations(
+            ids.iter().enumerate().map(|(i, id)| {
+                let region = if i < 3 { "eu" } else { "us" };
+                (*id, Location::new(region, ""), tokens_for(*id, 8))
+            }),
+            Replication::Each(3),
+        );
+        let replicas = ring.replicas(42);
+        assert_eq!(replicas.len(), 6);
+        let (eu, required) = voters(Consistency::LocalQuorum, &replicas, &ring, "eu").unwrap();
+        assert_eq!(required, 2);
+        let mut eu_sorted = eu.clone();
+        eu_sorted.sort();
+        assert_eq!(eu_sorted, ids[..3]);
+        let (all, required) = voters(Consistency::Quorum, &replicas, &ring, "eu").unwrap();
+        assert_eq!((all.len(), required), (6, 4), "quorum counts every replica");
+        assert_eq!(
+            voters(Consistency::All, &replicas, &ring, "eu").unwrap().1,
+            6
+        );
+        assert_eq!(
+            voters(Consistency::One, &replicas, &ring, "us").unwrap().1,
+            1
+        );
+        // A coordinator whose region holds no replica of the key.
+        let err = voters(Consistency::LocalQuorum, &replicas, &ring, "ap").unwrap_err();
+        assert!(
+            matches!(&err, RequestError::Unavailable(m) if m.contains("region 'ap'")),
+            "{err}"
+        );
+        let err = voters(Consistency::LocalQuorum, &replicas, &ring, "").unwrap_err();
+        assert!(
+            matches!(&err, RequestError::Unavailable(m) if m.contains("without a region")),
+            "{err}"
+        );
+        assert_eq!(
+            voters(Consistency::Quorum, &replicas, &ring, "ap")
+                .unwrap()
+                .1,
+            4
+        );
+    }
 }

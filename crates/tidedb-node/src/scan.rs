@@ -289,11 +289,12 @@ impl Node {
         cl: Consistency,
     ) -> Result<Vec<ScanReply>, RequestError> {
         let what = format!("scan of tokens {:016x} to {:016x}", req.lo, req.hi);
-        let required = cl.required(replicas.len());
+        // At local_quorum only the replicas in this node's region are asked.
+        let (voters, required) = self.voters(cl, replicas)?;
         let timeout = self.config.request_timeout();
         let (tx, mut rx) = mpsc::unbounded_channel::<Result<ScanReply, RequestError>>();
         let mut outstanding = 0usize;
-        for target in replicas.iter().copied() {
+        for target in voters.iter().copied() {
             if target != self.id && !self.membership.is_alive(target) {
                 continue;
             }

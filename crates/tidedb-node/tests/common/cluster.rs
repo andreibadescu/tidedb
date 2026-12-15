@@ -215,6 +215,17 @@ impl TestCluster {
         }
     }
 
+    /// Slows every other node's calls to node `i` by `delay`; node `i` itself stays fast, so
+    /// its heartbeats keep arriving and it is not seen as down.
+    pub fn slow_link_to(&self, i: usize, delay: Duration) {
+        let target = self.configs[i].peer_listen.clone();
+        for (j, n) in self.running() {
+            if j != i {
+                n.node().unwrap().transport.set_delay_to(&target, delay);
+            }
+        }
+    }
+
     pub fn heal(&self) {
         for (_, n) in self.running() {
             n.node().unwrap().transport.unblock_all();

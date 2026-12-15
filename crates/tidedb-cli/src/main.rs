@@ -58,7 +58,7 @@ struct Cli {
 
 #[derive(Args, Clone)]
 struct Level {
-    /// Consistency level: one, quorum or all [default: quorum].
+    /// Consistency level: one, quorum, all or local_quorum [default: quorum].
     #[arg(long, short = 'c')]
     consistency: Option<String>,
 }

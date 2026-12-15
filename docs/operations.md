@@ -512,7 +512,7 @@ jq -r '.value | @base64d' export.jsonl | head -3    # values that are text
 | `scan --keys-only` | print only the keys, one per line (a key that is not UTF-8 as `base64:` and its base64) |
 | `scan --limit N` | records per page, 1 to 10,000 (default 1,000); a page also stops at about 4 MiB (a single larger record comes alone in its page) |
 | `scan --cursor C` | start from a cursor instead of the beginning of the ring |
-| `scan --consistency CL` | `one`, `quorum` (default) or `all`, per page, as for reads |
+| `scan --consistency CL` | `one`, `quorum` (default), `all` or `local_quorum`, per page, as for reads |
 
 **Runbook: a scan failed.** If a page fails (a node is down at `all`, a timeout), the lines already
 printed are valid and the CLI prints the error and `resume with --cursor C` to stderr and exits

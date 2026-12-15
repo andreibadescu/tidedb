@@ -189,8 +189,8 @@ impl Node {
             for &t in replicas.iter().chain(pending.iter()) {
                 per_target.entry(t).or_default().push(i);
             }
-            let required = cl.required(replicas.len());
-            needs.push((replicas, required));
+            // At local_quorum only the replicas in this node's region count.
+            needs.push(self.voters(cl, &replicas)?);
         }
         // A batch can be large; give it more time than a single write.
         let timeout = self.config.request_timeout().max(Duration::from_secs(30));

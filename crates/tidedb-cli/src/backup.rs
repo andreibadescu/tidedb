@@ -63,7 +63,7 @@ pub struct RestoreArgs {
     /// The backup: a directory or s3://bucket/prefix/NAME (the location holding backup.json).
     #[arg(long, value_name = "SRC")]
     pub from: String,
-    /// Consistency level of the load: one, quorum or all.
+    /// Consistency level of the load: one, quorum, all or local_quorum.
     #[arg(long, short = 'c', default_value = "all")]
     pub consistency: String,
     /// Only compare the cluster with the backup; load nothing.

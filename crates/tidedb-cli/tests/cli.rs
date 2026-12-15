@@ -179,7 +179,8 @@ async fn invalid_consistency_is_an_error() {
     let out = tidedb(&c.addr(0), &["put", "k", "v", "-c", "two"], None).await;
     assert_eq!(out.code, 1);
     assert!(
-        out.stderr.contains("invalid_request") && out.stderr.contains("one, quorum, all"),
+        out.stderr.contains("invalid_request")
+            && out.stderr.contains("one, quorum, all, local_quorum"),
         "{}",
         out.stderr
     );
@@ -297,6 +298,26 @@ async fn cluster_status_shows_regions() {
         .collect();
     regions.sort_unstable();
     assert_eq!(regions, ["eu", "eu", "us"]);
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn local_quorum_from_the_cli() {
+    let c = Cluster::start(3).await;
+    let node = c.addr(1);
+    let cl = ["--consistency", "local_quorum"];
+    let put = tidedb(&node, &[&["put", "k", "v"][..], &cl].concat(), None).await;
+    assert_eq!(put.code, 0, "{}", put.stderr);
+    let get = tidedb(&node, &[&["get", "k"][..], &cl].concat(), None).await;
+    assert_eq!((get.code, get.stdout.as_str()), (0, "v"), "{}", get.stderr);
+    let delete = tidedb(&node, &[&["delete", "k"][..], &cl].concat(), None).await;
+    assert_eq!(delete.code, 0, "{}", delete.stderr);
+    assert_eq!(
+        tidedb(&node, &[&["get", "k"][..], &cl].concat(), None)
+            .await
+            .code,
+        2
+    );
     c.shutdown().await;
 }
 

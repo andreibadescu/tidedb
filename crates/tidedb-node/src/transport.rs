@@ -2,7 +2,7 @@
 //! connections. Tests can cut a node off ("partition") by blocking addresses, and slow its
 //! calls down.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 use std::time::Duration;
 
@@ -26,6 +26,8 @@ pub struct Transport {
     blocked: RwLock<HashSet<String>>,
     /// Added before every call (tests only; zero otherwise).
     delay: RwLock<Duration>,
+    /// Added before every call to one address (tests only; empty otherwise).
+    delays_to: RwLock<HashMap<String, Duration>>,
 }
 
 impl Default for Transport {
@@ -57,6 +59,7 @@ impl Transport {
             scheme,
             blocked: RwLock::new(HashSet::new()),
             delay: RwLock::new(Duration::ZERO),
+            delays_to: RwLock::new(HashMap::new()),
         }
     }
 
@@ -74,7 +77,14 @@ impl Transport {
                 "blocked (simulated network partition)".into(),
             ));
         }
-        let delay = *self.delay.read().unwrap();
+        let delay = (*self.delay.read().unwrap()).max(
+            self.delays_to
+                .read()
+                .unwrap()
+                .get(addr)
+                .copied()
+                .unwrap_or_default(),
+        );
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
@@ -119,6 +129,14 @@ impl Transport {
     /// Simulates a slow network: every call waits `delay` before it is sent.
     pub fn set_delay(&self, delay: Duration) {
         *self.delay.write().unwrap() = delay;
+    }
+
+    /// Simulates a slow link to one peer: every call to `addr` waits `delay` before it is sent.
+    pub fn set_delay_to(&self, addr: &str, delay: Duration) {
+        self.delays_to
+            .write()
+            .unwrap()
+            .insert(addr.to_string(), delay);
     }
 }
 
