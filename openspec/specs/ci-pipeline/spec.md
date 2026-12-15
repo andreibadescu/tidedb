@@ -47,3 +47,11 @@ The pipeline SHALL run the chaos test on a nightly schedule and on manual reques
 #### Scenario: Scheduled run
 - **WHEN** the nightly schedule triggers
 - **THEN** the chaos job runs `cargo test -p tidedb-node --test chaos -- --ignored` with `CHAOS_SECS` set and its log contains the seed
+
+### Requirement: Dependency policy in CI
+The check job SHALL download the pinned cargo-deny release, verify its SHA-256 and run the same
+`cargo deny check` as `./check security`. A failure SHALL fail the pipeline.
+
+#### Scenario: Dependency policy step
+- **WHEN** the workflow is linted and its check job is compared with `./check security`
+- **THEN** actionlint passes, the job pins cargo-deny 0.22.3 by the SHA-256 of its amd64 release asset, and it runs the same cargo-deny command as the `quality` script
