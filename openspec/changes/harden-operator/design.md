@@ -31,9 +31,9 @@ StatefulSet (the scale's version is the StatefulSet's). Deleting a claim needs n
 the operator deletes only claims of a pod that has already left and been removed.
 
 A conflict is not an error of the operator. `KubeApi` turns a 409 into a `Conflict` error;
-`Reconciler::reconcile` catches it, logs `the TideDBCluster changed since this pass read it;
-looking again` at info level, and returns a requeue after 500 ms (the error path would wait 5 s
-and log a warning). Because the decommission is recorded before the request is sent (unchanged),
+`Reconciler::reconcile` catches it, logs `a write was refused; looking again` at info level
+with the reason (`the TideDBCluster tidedb changed since this pass read it`), and returns a
+requeue after 500 ms (the error path would wait 5 s and log a warning). Because the decommission is recorded before the request is sent (unchanged),
 a refused record means the request is never sent. Steps whose action is the status write itself
 (`Finish` and `Cancel`, which clear the record) now record their event only after the write
 succeeded, so a conflict cannot produce a duplicate `Decommissioned` or `ScaleInCancelled` event.
@@ -140,8 +140,8 @@ passes the 7-day rule.
   (server-side dry run) that carry a stale `resourceVersion`. `scripts/vm-check k8s-secure` runs
   it.
 - Dependency policy: `./check security` fails on the current `Cargo.lock` naming the two
-  `serde_json` advisories and passes after the update; a licence removed from the allow-list
-  makes it fail naming the crate.
+  `serde_json` advisories and passes after the update; with a licence removed from the
+  allow-list, `cargo deny check licenses` fails naming the crate that needs it.
 
 ## Risks
 
