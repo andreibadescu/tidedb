@@ -2,8 +2,10 @@
 //!
 //! Exit codes: 0 success, 1 error (including an unreachable node), 2 key not found.
 
+mod backup;
 mod bench;
 mod certs;
+mod s3;
 mod token;
 
 use std::io::{IsTerminal, Read, Write};
@@ -97,6 +99,9 @@ enum Command {
     /// Create tokens for nodes started with --auth-tokens (no node needed).
     #[command(subcommand)]
     Token(token::TokenCommand),
+    /// Load a backup made with `cluster snapshot` into the target node's cluster, then read
+    /// every key back and compare it with the backup.
+    Restore(backup::RestoreArgs),
 }
 
 #[derive(Subcommand)]
@@ -115,6 +120,9 @@ enum ClusterCommand {
     Decommission,
     /// Remove a dead node from the cluster (run against any live node).
     Remove { node_id: String },
+    /// Back up every node: take a snapshot on each and copy the files to a directory or to
+    /// object storage (s3://bucket/prefix).
+    Snapshot(backup::SnapshotArgs),
 }
 
 /// The outcome of a command, mapped onto the process exit code.
@@ -352,6 +360,39 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
         bench::run(args, &cli.node, ca_cert, token.as_deref(), timeout).await?;
         return Ok(Outcome::Ok);
     }
+    // Backups: the destination is checked (and object storage credentials read) before any
+    // node is asked for anything. Files can be large, so there is no total timeout, only one
+    // per read.
+    let backup_location = match &command {
+        Command::Cluster(ClusterCommand::Snapshot(a)) => Some(&a.to),
+        Command::Restore(a) => Some(&a.from),
+        _ => None,
+    };
+    if let Some(location) = backup_location {
+        let s3 = match &command {
+            Command::Cluster(ClusterCommand::Snapshot(a)) => a.s3.clone(),
+            Command::Restore(a) => a.s3.clone(),
+            _ => unreachable!(),
+        };
+        let location = backup::Location::parse(location, &s3, ca_cert, timeout)?;
+        let nodes = backup::Nodes {
+            http: build_client(
+                http_builder(std::slice::from_ref(&base), ca_cert, token.as_deref())?
+                    .connect_timeout(Duration::from_secs(3))
+                    .read_timeout(timeout),
+            )?,
+            base: base.clone(),
+            has_token: token.is_some(),
+        };
+        match command {
+            Command::Cluster(ClusterCommand::Snapshot(args)) => {
+                backup::snapshot(&nodes, location, args).await?
+            }
+            Command::Restore(args) => backup::restore(&nodes, location, args).await?,
+            _ => unreachable!(),
+        }
+        return Ok(Outcome::Ok);
+    }
     let http = build_client(
         http_builder(std::slice::from_ref(&base), ca_cert, token.as_deref())?
             .timeout(timeout)
@@ -445,7 +486,7 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
             std::io::stdout().lock().write_all(&body)?;
             Ok(Outcome::Ok)
         }
-        Command::Bench(_) | Command::Certs(_) | Command::Token(_) => {
+        Command::Bench(_) | Command::Certs(_) | Command::Token(_) | Command::Restore(_) => {
             unreachable!("handled above")
         }
     }
@@ -485,6 +526,7 @@ async fn cluster(api: &Api, cmd: ClusterCommand) -> anyhow::Result<Outcome> {
                 r["detail"].as_str().unwrap_or("")
             );
         }
+        ClusterCommand::Snapshot(_) => unreachable!("handled in run"),
         ClusterCommand::Remove { node_id } => {
             let r = api.admin(&format!("/v1/admin/remove/{node_id}")).await?;
             println!(

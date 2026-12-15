@@ -12,9 +12,12 @@ path = "src/main.rs"
 
 [dependencies]
 tidedb-types.workspace = true
+tidedb-storage.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+futures.workspace = true
 hdrhistogram.workspace = true
+postcard.workspace = true
 rcgen.workspace = true
 reqwest.workspace = true
 ring.workspace = true
@@ -24,5 +27,6 @@ serde_json.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
 tidedb-node.workspace = true
 tempfile.workspace = true
