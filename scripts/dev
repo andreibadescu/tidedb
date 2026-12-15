@@ -1,0 +1,61 @@
+#!/bin/sh
+# Run a command in the pinned development container: scripts/dev [--net] [COMMAND...]
+# Without a command it opens a shell. Without --net the container has no network (loopback
+# only, which is all the cluster tests need) and cargo works from its cache. Use --net only
+# for downloads: cargo fetch, the dependency-age check and the scanner database.
+set -eu
+root=$(cd -P "$(dirname "$0")/.." && pwd -P)
+network=none
+offline=true
+if [ "${1-}" = --net ]; then
+    network=bridge
+    offline=false
+    shift
+fi
+[ "$#" -gt 0 ] || set -- bash
+if [ ! -d "$root/.git" ] || [ -L "$root/.git" ]; then
+    echo 'Expected a checkout with its own .git directory. Use a VM-local clone for worktrees.' >&2
+    exit 1
+fi
+
+hash=$(cat "$root/tools/dev/Dockerfile" "$root/tools/dev/fetch.sh" \
+    "$root/tools/dev/node/package.json" "$root/tools/dev/node/package-lock.json" | git hash-object --stdin)
+image=tidedb-dev:$(printf '%.12s' "$hash")
+"$root/scripts/disk-check" 10
+if ! docker image inspect "$image" >/dev/null 2>&1; then
+    echo "Building $image" >&2
+    docker build -q --label change=tidedb/dev -t "$image" "$root/tools/dev" >/dev/null
+    # Each dev image is about 2.5 GB; keep only the current one.
+    docker images --filter label=change=tidedb/dev --format '{{.Repository}}:{{.Tag}}' |
+        grep -vx "$image" | xargs -r docker rmi >/dev/null 2>&1 || true
+fi
+
+prefs=$(git -C "$root" config --local --get starter.preferencesFile || true)
+set -- --entrypoint /bin/sh "$image" -euc '
+grep -Eq " /workspace/\.git ro(,| )" /proc/self/mountinfo ||
+    { echo "Refusing to run without a read-only .git mount." >&2; exit 1; }
+exec "$@"' sh "$@"
+if [ -n "$prefs" ] && [ -f "$prefs" ]; then
+    set -- --mount "type=bind,src=$prefs,dst=/run/project-starter/PREFERENCES.md,readonly" "$@"
+fi
+if [ -t 0 ] && [ -t 1 ]; then set -- -it "$@"; fi
+# On Linux files keep their numeric owner, so the container runs as the calling user to read
+# and write the checkout; macOS file sharing maps ownership, so the image's dev user works.
+user=dev
+if [ "$(uname -s)" = Linux ]; then
+    user=$(id -u):$(id -g)
+fi
+
+# The default Colima VM is shared with other projects: 2 CPUs and CARGO_BUILD_JOBS=2 at most.
+exec docker run --rm --label change=tidedb/dev \
+    --network "$network" --user "$user" --env HOME=/home/dev --cap-drop ALL --security-opt no-new-privileges \
+    --cpus 2 --memory 4g --pids-limit 4096 \
+    --env STARTER_WORKSPACE=1 --env CARGO_NET_OFFLINE="$offline" --env CARGO_BUILD_JOBS=2 \
+    --env TIDEDB_TEST_LOG --env CHAOS_SEED --env CHAOS_SECS \
+    --workdir /workspace \
+    --mount "type=bind,src=$root,dst=/workspace" \
+    --mount "type=bind,src=$root/.git,dst=/workspace/.git,readonly" \
+    --mount type=volume,src=tidedb-cargo-registry,dst=/home/dev/.cargo/registry \
+    --mount type=volume,src=tidedb-target,dst=/home/dev/target \
+    --mount type=volume,src=tidedb-cache,dst=/home/dev/.cache \
+    "$@"
