@@ -23,9 +23,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use crate::metrics::Metrics;
-
-/// Time a client has to complete the TLS handshake after connecting.
-pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+use crate::tls::HANDSHAKE_TIMEOUT;
 
 /// TLS for one listener: the acceptor, and where to count failed handshakes.
 pub struct TlsServer {

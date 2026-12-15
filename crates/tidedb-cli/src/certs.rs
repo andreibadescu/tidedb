@@ -146,7 +146,10 @@ fn name(common_name: &str) -> DistinguishedName {
 
 /// Valid from an hour ago (tolerates clocks a little behind) for `days` days.
 fn validity(params: &mut CertificateParams, days: u64) -> anyhow::Result<()> {
-    anyhow::ensure!(days > 0, "--days must be at least 1");
+    anyhow::ensure!(
+        (1..=36_500).contains(&days),
+        "--days must be between 1 and 36500"
+    );
     let now = SystemTime::now();
     params.not_before = (now - Duration::from_secs(3600)).into();
     params.not_after = (now + Duration::from_secs(days * 24 * 3600)).into();

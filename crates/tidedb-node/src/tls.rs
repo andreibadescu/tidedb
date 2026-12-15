@@ -13,6 +13,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
 use rustls::crypto::CryptoProvider;
@@ -24,6 +25,10 @@ use rustls::{ClientConfig, RootCertStore, ServerConfig};
 use tokio_rustls::TlsAcceptor;
 
 use crate::config::Config;
+
+/// Time a client has to complete the TLS handshake after connecting. Longer than any real
+/// handshake, short enough that silent connections do not pile up.
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The cryptography provider (ring) used by every TLS configuration of the node.
 ///

@@ -245,3 +245,28 @@ async fn tls_metrics_are_exported_for_both_apis() {
     }
     node.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_silent_client_does_not_block_others_and_its_handshake_times_out() {
+    let ca = TestCa::new();
+    let (node, _dir) = start_tls(&ca, TlsMode::Client, "n0").await;
+    // Connects and never starts the handshake.
+    let silent = tokio::net::TcpStream::connect(node.client_addr)
+        .await
+        .unwrap();
+    let r = Client::https(node.client_addr, &ca.ca)
+        .get_path("/health/ready")
+        .await;
+    assert_eq!(
+        r.status, 200,
+        "the accept loop waited for the silent client"
+    );
+    assert_eq!(failures(&node, "client"), 0);
+    let limit = tidedb_node::tls::HANDSHAKE_TIMEOUT + Duration::from_secs(5);
+    assert!(
+        eventually(limit, || async { failures(&node, "client") == 1 }).await,
+        "the silent handshake was not timed out and counted"
+    );
+    drop(silent);
+    node.shutdown().await.unwrap();
+}
