@@ -10,6 +10,8 @@
 # Steps: build the image, load it into kind, install the chart, run `helm test`, then check
 # reads and writes through the Service, recovery from a deleted pod, a rolling restart under
 # load, scaling out to 4 and back in to 3, and the metrics endpoint.
+# The single-quoted scripts run inside the client pod and expand there.
+# shellcheck disable=SC2016
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

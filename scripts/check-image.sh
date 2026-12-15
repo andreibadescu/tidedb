@@ -11,7 +11,6 @@ set -euo pipefail
 IMAGE=${1:-tidedb:local}
 NAME=tidedb-check-$$
 VOL=tidedb-check-$$
-PORT=${CHECK_PORT:-7370}
 cleanup() { docker rm -f "$NAME" "$NAME-2" >/dev/null 2>&1 || true; docker volume rm -f "$VOL" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }

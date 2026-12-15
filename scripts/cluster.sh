@@ -16,8 +16,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 ROOT=.cluster
-SERVER=target/release/tidedb-server
-CLI=target/release/tidedb
+# Cargo builds into CARGO_TARGET_DIR when it is set (the development container sets it).
+BIN=${CARGO_TARGET_DIR:-target}/release
+SERVER=$BIN/tidedb-server
+CLI=$BIN/tidedb
 NODES=(1 2 3)
 SEED=127.0.0.1:7071
 
@@ -41,6 +43,8 @@ start_node() {
   local n=$1
   if running "$n"; then echo "node $n is already running"; return; fi
   mkdir -p "$ROOT/node$n"
+  # TIDEDB_EXTRA_ARGS holds several flags, so it is split into words on purpose.
+  # shellcheck disable=SC2086
   nohup "$SERVER" \
     --data-dir "$ROOT/node$n/data" \
     --listen "127.0.0.1:$(client_port "$n")" \
@@ -53,7 +57,8 @@ start_node() {
 }
 
 wait_ready() {
-  local n=$1 url="http://127.0.0.1:$(client_port "$1")/health/ready"
+  local n=$1 url
+  url="http://127.0.0.1:$(client_port "$1")/health/ready"
   for _ in $(seq 1 100); do
     if curl -sf "$url" >/dev/null 2>&1; then echo "node $n is ready"; return 0; fi
     if ! running "$n"; then echo "node $n exited; see $ROOT/node$n/log" >&2; tail -5 "$ROOT/node$n/log" >&2; return 1; fi

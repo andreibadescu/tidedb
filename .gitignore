@@ -3,3 +3,10 @@
 /.cluster
 *.tmp
 .DS_Store
+/.artifacts/
+/PREFERENCES.md
+.env*
+*.pem
+*.key
+kubeconfig
+*.kubeconfig

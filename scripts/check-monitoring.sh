@@ -2,18 +2,21 @@
 # Checks that every metric used by the Grafana dashboard and the Prometheus alert rules is
 # exported by a TideDB node. Pass a saved scrape, or let the script start a temporary node.
 #
-#   scripts/check-monitoring.sh                 # starts target/release/tidedb-server briefly
+#   scripts/check-monitoring.sh                 # starts the release tidedb-server briefly
 #   scripts/check-monitoring.sh metrics.txt     # uses a saved /metrics output
+#   TIDEDB_SERVER=path/to/tidedb-server scripts/check-monitoring.sh   # another build, e.g. debug
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SCRAPE=${1:-}
 if [[ -z $SCRAPE ]]; then
-  [[ -x target/release/tidedb-server ]] || cargo build --release --quiet -p tidedb-node
+  SERVER=${TIDEDB_SERVER:-${CARGO_TARGET_DIR:-target}/release/tidedb-server}
+  if [[ -z ${TIDEDB_SERVER:-} && ! -x $SERVER ]]; then cargo build --release --quiet -p tidedb-node; fi
   dir=$(mktemp -d)
-  target/release/tidedb-server --data-dir "$dir" --listen 127.0.0.1:7179 --peer-listen 127.0.0.1:7178 \
+  "$SERVER" --data-dir "$dir" --listen 127.0.0.1:7179 --peer-listen 127.0.0.1:7178 \
     --unsafe-no-fsync >"$dir/log" 2>&1 &
   pid=$!
-  trap 'kill $pid 2>/dev/null; rm -rf "$dir"' EXIT
+  # Wait for the node to finish its graceful shutdown before deleting its data directory.
+  trap 'kill $pid 2>/dev/null; wait $pid 2>/dev/null; rm -rf "$dir"' EXIT
   for _ in $(seq 1 50); do curl -sf 127.0.0.1:7179/health/ready >/dev/null && break; sleep 0.1; done
   curl -sf -X PUT --data v 127.0.0.1:7179/v1/kv/k >/dev/null
   SCRAPE="$dir/metrics.txt"

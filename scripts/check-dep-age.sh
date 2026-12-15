@@ -5,7 +5,7 @@
 #   scripts/check-dep-age.sh                     # cutoff = now
 #   CUTOFF=2026-12-14 scripts/check-dep-age.sh   # cutoff = the day the lockfile was last updated
 #
-# Results are cached in target/dep-age-cache.json, because publish dates never change.
+# Results are cached in $CARGO_TARGET_DIR (default target/)/dep-age-cache.json, because publish dates never change.
 # The script exits 1 and lists the offenders if any package is too new.
 # Fix an offender with: cargo update -p <name> --precise <older-version>
 set -euo pipefail
@@ -24,8 +24,9 @@ with open("Cargo.lock", "rb") as f:
 pkgs = sorted({(p["name"], p["version"]) for p in lock["package"]
                if p.get("source", "").startswith("registry+")})
 
-cache_path = "target/dep-age-cache.json"
-os.makedirs("target", exist_ok=True)
+cache_dir = os.environ.get("CARGO_TARGET_DIR") or "target"
+cache_path = os.path.join(cache_dir, "dep-age-cache.json")
+os.makedirs(cache_dir, exist_ok=True)
 cache = json.load(open(cache_path)) if os.path.exists(cache_path) else {}
 
 too_new = []

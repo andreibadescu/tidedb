@@ -1,0 +1,39 @@
+#!/bin/sh
+# Run project commands directly in the configured environment (scripts/dev).
+set -eu
+fail() { printf '%s\n' "$*" >&2; exit 2; }
+
+strict_lint() {
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets --locked --quiet -- -D warnings
+    # check and flow come verbatim from project-starter, which tests them; its A && B || C
+    # idiom is deliberate, so they get warnings and errors only.
+    shellcheck --norc --severity=warning check flow
+    shellcheck quality scripts/*
+    hadolint --failure-threshold style tools/dev/Dockerfile Dockerfile
+    helm lint --strict --quiet deploy/helm/tidedb
+    actionlint
+}
+strict_build() {
+    cargo build --workspace --all-targets --locked --quiet
+}
+project_tests() {
+    cargo test --workspace --locked --quiet
+    TIDEDB_SERVER="${CARGO_TARGET_DIR:-target}/debug/tidedb-server" scripts/check-monitoring.sh
+}
+# Security mode needs network: scripts/dev --net ./check security
+security_checks() {
+    # The age rule applies on the day Cargo.lock last changed; an uncommitted change counts as today.
+    if git diff --quiet HEAD -- Cargo.lock; then
+        cutoff=$(git log -1 --format=%cs -- Cargo.lock)
+    else
+        cutoff=$(date -u +%F)
+    fi
+    CUTOFF=$cutoff scripts/check-dep-age.sh
+}
+
+(strict_lint)
+[ "$1" != style ] || exit 0
+(strict_build)
+(project_tests)
+[ "$1" != security ] || (security_checks)

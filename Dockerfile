@@ -13,6 +13,8 @@ ARG RUNTIME_IMAGE=debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd
 # The build stage runs on the build machine's own architecture and cross-compiles for the target
 # (linux/amd64 or linux/arm64), so a multi-architecture build does not emulate the whole compile.
 FROM --platform=$BUILDPLATFORM ${RUST_IMAGE} AS build
+# pipefail: a failing command on the left of a pipe fails the step.
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG TARGETARCH
 # Lower this (e.g. --build-arg CARGO_BUILD_JOBS=1) on machines with little memory.
 ARG CARGO_BUILD_JOBS=2
@@ -22,6 +24,8 @@ ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS} \
     RUSTUP_TOOLCHAIN=1.100.0
 # Pick the Rust target; when it differs from the build machine, install a cross linker and the
 # target's standard library. TideDB has no C dependencies, so only linking needs the cross tools.
+# The cross linker is not version-pinned: it only links, and Debian drops superseded versions.
+# hadolint ignore=DL3008
 RUN set -eux; \
     case "$TARGETARCH" in \
       amd64) target=x86_64-unknown-linux-gnu; gnu=x86-64-linux-gnu ;; \
