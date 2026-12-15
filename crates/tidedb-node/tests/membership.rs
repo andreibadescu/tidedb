@@ -265,3 +265,64 @@ async fn peer_api_round_trip_and_errors() {
     assert!(matches!(blocked, Err(PeerError::Unreachable(..))));
     c.shutdown().await;
 }
+
+#[tokio::test]
+async fn restarted_seed_keeps_its_view() {
+    let mut c = TestCluster::start(3).await;
+    let seed_dir = c.node(0).data_dir.clone();
+    assert!(
+        eventually(DEADLINE, || async {
+            tidedb_node::known_members::load(&seed_dir).is_ok_and(|m| m.len() == 3)
+        })
+        .await,
+        "the seed stores the three members"
+    );
+    // Nodes 1 and 2 stop calling the seed, so after its restart it can learn nothing from them:
+    // it is its own and only seed, and has only what it stored.
+    let seed_addr = c.node(0).peer_addr.clone();
+    for i in [1, 2] {
+        c.node(i).transport.block(&seed_addr);
+    }
+    c.crash(0).await;
+    c.restart(0).await;
+    assert_eq!(
+        c.node(0).membership.current_ring().nodes().len(),
+        3,
+        "the restarted seed has its three-node ring as soon as it is ready"
+    );
+    let ring = c.node(1).membership.current_ring();
+    for n in 0..100 {
+        let key = format!("after-restart-{n}");
+        let r = c.client(0).put(&key, "v", Some("quorum")).await;
+        assert_eq!(r.status, 200, "{}", r.text());
+        let holding = ring
+            .replicas_for_key(key.as_bytes())
+            .into_iter()
+            .filter(|id| c.local_value(c.index_of(*id), &key).is_some())
+            .count();
+        assert!(holding >= 2, "{key} is on {holding} of its 3 replicas");
+    }
+    c.heal();
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_damaged_member_file_is_ignored() {
+    let mut c = TestCluster::start(3).await;
+    c.stop(1).await;
+    let dir = c.configs[1].data_dir.clone();
+    std::fs::write(tidedb_node::known_members::path(&dir), "{\"members\": [").unwrap();
+    c.restart(1).await;
+    assert!(
+        c.wait_converged(DEADLINE).await,
+        "node 1 joins as without the file"
+    );
+    assert!(
+        eventually(DEADLINE, || async {
+            tidedb_node::known_members::load(&dir).is_ok_and(|m| m.len() == 3)
+        })
+        .await,
+        "the file is written again"
+    );
+    c.shutdown().await;
+}

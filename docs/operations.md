@@ -332,7 +332,8 @@ or --token-file" without a token, "the node did not accept the token" with one.
 
 ```
 <data-dir>/
-  node.json     node ID, cluster name, generation (restart counter), last-seen time
+  node.json     node ID, cluster name, generation (restart counter), last-seen time, zone
+  members.json  the members this node knows, so a restart begins with the same ring
   LOCK          held while the process runs, so two processes cannot share the directory
   MANIFEST      the list of live SSTables
   wal/          write-ahead log segments

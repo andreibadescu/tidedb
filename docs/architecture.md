@@ -370,6 +370,16 @@ A node is **its own seed** when `--seeds` is empty or contains its own address. 
 seed answers, it starts a new cluster on its own. A node that is not a seed keeps retrying
 and stays *not ready* until a seed answers.
 
+**Remembering the members.** Each node keeps the members it knows in `members.json` in its data
+directory, rewritten whenever a member joins, leaves, restarts or moves to another address. On
+start, before it asks any seed, the node adds those members to its view. This matters most for
+a seed that restarts with no other seed to ask (pod 0 in the Helm chart): without the file it
+would know only itself and, for the seconds until a peer gossips to it, coordinate requests
+with a ring of one node, where a `quorum` write is acknowledged by that node alone. With the
+file it starts with the ring it had, writes to the real replicas, and its first gossip round
+reaches the other members. What it loads is treated like any gossip: newer states replace it,
+and members that send no heartbeat are marked down after the failure timeout.
+
 ### Gossip: spreading news like a rumour
 
 Every second (`--gossip-interval-ms`), each node:

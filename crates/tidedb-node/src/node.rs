@@ -53,6 +53,8 @@ pub struct Node {
     pub(crate) decommission_run: Mutex<Option<crate::topology::DecommissionRun>>,
     /// Startup warnings an operator should see (also logged).
     pub warnings: Mutex<Vec<String>>,
+    /// What `members.json` last held, so it is written only when the members change.
+    pub(crate) members_saved: Mutex<crate::known_members::Fingerprint>,
 }
 
 pub(crate) struct NodeParts {
@@ -115,6 +117,7 @@ impl Node {
             tasks: Mutex::new(JoinSet::new()),
             decommission_run: Mutex::new(None),
             warnings: Mutex::new(Vec::new()),
+            members_saved: Mutex::new(Vec::new()),
         }))
     }
 

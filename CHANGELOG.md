@@ -46,6 +46,14 @@ and the project uses [semantic versioning](https://semver.org/).
 
 - The image contains Debian's CA certificates, so the CLI in it can reach HTTPS object storage.
 
+### Fixed
+
+- A seed node that restarted with no other seed to ask (pod 0 in the Helm chart) started with a
+  ring of itself alone and, until a peer gossiped to it, acknowledged `quorum` writes stored only
+  on itself. Nodes now keep the members they know in `members.json` in the data directory and
+  start from them, so a restarted seed writes to the real replicas at once. Found by the kind
+  end-to-end test (acknowledged writes missing after a rolling restart).
+
 ## [0.2.0] - 2026-12-15
 
 ### Added

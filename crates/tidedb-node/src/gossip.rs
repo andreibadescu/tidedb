@@ -140,6 +140,7 @@ impl Node {
             }
         }
         self.membership.tick(self.hlc.wall_ms());
+        self.save_known_members();
     }
 
     pub(crate) fn start_gossip(self: &Arc<Self>) {
@@ -153,9 +154,45 @@ impl Node {
         });
     }
 
+    /// Adds the members stored in `members.json` (the view from before a restart) to this
+    /// node's view, like gossip from an older source.
+    fn load_known_members(self: &Arc<Self>) {
+        match crate::known_members::load(&self.data_dir) {
+            Ok(members) => {
+                let others: Vec<MemberState> =
+                    members.into_iter().filter(|m| m.id != self.id).collect();
+                if !others.is_empty() {
+                    tracing::info!(
+                        members = others.len(),
+                        "loaded the members known before this start"
+                    );
+                    self.apply_gossip(others);
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "ignoring the stored members"),
+        }
+    }
+
+    /// Writes `members.json` if the known members changed since it was last written.
+    pub(crate) fn save_known_members(&self) {
+        let members = self.membership.snapshot();
+        let fingerprint = crate::known_members::fingerprint(&members);
+        let mut saved = self.members_saved.lock().unwrap();
+        if *saved == fingerprint {
+            return;
+        }
+        match crate::known_members::save(&self.data_dir, &members) {
+            Ok(()) => *saved = fingerprint,
+            Err(e) => tracing::warn!(error = %e, "cannot save the known members"),
+        }
+    }
+
     /// Joins the cluster: contacts the seeds until one accepts, receives the current
     /// membership, takes over data if this is a new node, and marks itself up.
     pub(crate) async fn join(self: &Arc<Self>) -> anyhow::Result<()> {
+        // A restarted node starts from the members it knew, so a seed with no other seed to
+        // ask does not serve requests with a ring of itself alone.
+        self.load_known_members();
         let seeds = self.other_seeds();
         let retry = self
             .config
@@ -221,6 +258,7 @@ impl Node {
             self.on_ring_change(change);
         }
         self.update_identity(|id| id.bootstrapped = true);
+        self.save_known_members();
         Ok(())
     }
 

@@ -12,6 +12,7 @@ mod gossip;
 pub mod hints;
 mod http;
 pub mod identity;
+pub mod known_members;
 pub mod logging;
 pub mod membership;
 pub mod metrics;
