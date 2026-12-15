@@ -148,9 +148,31 @@ pub fn read_certs(path: &Path, flag: &str) -> anyhow::Result<Vec<CertificateDer<
     Ok(certs)
 }
 
+/// True if a private key file with this mode and owner is open to more users than it should
+/// be: other users must have no access at all, and the group none either, except read access to
+/// a key owned by root. Kubernetes mounts Secret files that way (owner root, the pod's group,
+/// mode 0440 in the Helm chart). PostgreSQL applies the same rule to its server key.
+pub fn key_too_open(mode: u32, owner_uid: u32) -> bool {
+    let group_read_allowed = if owner_uid == 0 { 0o040 } else { 0 };
+    mode & 0o077 & !group_read_allowed != 0
+}
+
 fn read_key(path: &Path) -> anyhow::Result<PrivateKeyDer<'static>> {
-    let pem =
-        std::fs::read(path).with_context(|| format!("cannot read --tls-key {}", path.display()))?;
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+
+    let cannot_read = || format!("cannot read --tls-key {}", path.display());
+    let mut file = std::fs::File::open(path).with_context(cannot_read)?;
+    let meta = file.metadata().with_context(cannot_read)?;
+    anyhow::ensure!(
+        !key_too_open(meta.mode(), meta.uid()),
+        "--tls-key {} can be read by other users (mode {:04o}); restrict it with chmod 600 \
+         (a key owned by root may also be readable by its group: 640 or 440)",
+        path.display(),
+        meta.mode() & 0o7777
+    );
+    let mut pem = Vec::new();
+    file.read_to_end(&mut pem).with_context(cannot_read)?;
     PrivateKeyDer::from_pem_slice(&pem).with_context(|| {
         format!(
             "--tls-key {} contains no usable PEM private key",
@@ -201,7 +223,13 @@ mod tests {
         std::fs::write(&paths.0, ca_cert.pem()).unwrap();
         std::fs::write(&paths.1, cert.pem()).unwrap();
         std::fs::write(&paths.2, key.serialize_pem()).unwrap();
+        chmod(&paths.2, 0o600);
         paths
+    }
+
+    fn chmod(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
     }
 
     fn config(mode: TlsMode, cert: &Path, key: &Path, ca: &Path) -> Config {
@@ -243,8 +271,12 @@ mod tests {
         // A key file is not a certificate, and a certificate is not a key.
         let e = err(config(TlsMode::Client, &key, &key, &ca));
         assert!(e.contains("--tls-cert") && e.contains("node.key"), "{e}");
+        chmod(&cert, 0o600); // so the content is checked, not the mode
         let e = err(config(TlsMode::Client, &cert, &cert, &ca));
-        assert!(e.contains("--tls-key") && e.contains("node.crt"), "{e}");
+        assert!(
+            e.contains("--tls-key") && e.contains("node.crt") && e.contains("no usable PEM"),
+            "{e}"
+        );
         let e = err(config(TlsMode::Peer, &cert, &key, &missing));
         assert!(e.contains("--tls-ca") && e.contains("missing.crt"), "{e}");
 
@@ -253,5 +285,46 @@ mod tests {
         let (_, _, other_key) = write_certs(other.path());
         let e = err(config(TlsMode::Client, &cert, &other_key, &ca));
         assert!(e.contains("--tls-cert") && e.contains("--tls-key"), "{e}");
+    }
+
+    #[test]
+    fn key_permission_rule() {
+        let user = 1000;
+        for mode in [0o600, 0o400] {
+            assert!(!key_too_open(0o100000 | mode, user), "{mode:o}");
+            assert!(!key_too_open(0o100000 | mode, 0), "{mode:o}");
+        }
+        for mode in [0o644, 0o640, 0o604, 0o660, 0o606, 0o620, 0o610, 0o601] {
+            assert!(key_too_open(0o100000 | mode, user), "{mode:o}");
+        }
+        // Owned by root (a Kubernetes Secret volume): the group may read, nothing more.
+        for mode in [0o440, 0o640] {
+            assert!(!key_too_open(0o100000 | mode, 0), "{mode:o}");
+        }
+        for mode in [0o644, 0o660, 0o444, 0o604, 0o650] {
+            assert!(key_too_open(0o100000 | mode, 0), "{mode:o}");
+        }
+    }
+
+    #[test]
+    fn a_key_other_users_can_read_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ca, cert, key) = write_certs(dir.path());
+        let load = || NodeTls::load(&config(TlsMode::Client, &cert, &key, &ca));
+        for (mode, shown) in [(0o644, "0644"), (0o640, "0640"), (0o604, "0604")] {
+            chmod(&key, mode);
+            let e = format!("{:#}", load().err().expect("an open key is refused"));
+            assert!(
+                e.contains("--tls-key")
+                    && e.contains("node.key")
+                    && e.contains(&format!("mode {shown}"))
+                    && e.contains("chmod 600"),
+                "{e}"
+            );
+        }
+        for mode in [0o600, 0o400] {
+            chmod(&key, mode);
+            assert!(load().is_ok(), "mode {mode:o}");
+        }
     }
 }

@@ -52,6 +52,9 @@ impl TestCa {
         );
         std::fs::write(&crt, cert.pem()).unwrap();
         std::fs::write(&pem, key.serialize_pem()).unwrap();
+        // Readable by its owner only, as the node requires.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&pem, std::fs::Permissions::from_mode(0o600)).unwrap();
         (crt, pem)
     }
 

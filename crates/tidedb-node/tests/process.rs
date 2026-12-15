@@ -318,6 +318,71 @@ async fn broken_token_file_is_logged_and_the_previous_tokens_keep_working() {
 }
 
 #[tokio::test]
+async fn tls_key_other_users_can_read_stops_the_node_before_it_listens() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let ca = common::certs::TestCa::new();
+    let (cert, key) = ca.node("node", &["127.0.0.1"]);
+    for mode in [0o644, 0o640] {
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(mode)).unwrap();
+        let (child, port) = spawn(
+            dir.path(),
+            &[
+                "--tls",
+                "client",
+                "--tls-cert",
+                cert.to_str().unwrap(),
+                "--tls-key",
+                key.to_str().unwrap(),
+            ],
+            &[],
+        );
+        let out = wait_refused(child);
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("--tls-key")
+                && stderr.contains("node.key")
+                && stderr.contains(&format!("mode {mode:04o}")),
+            "{stderr}"
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(!stdout.contains("TideDB node starting"), "{stdout}");
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+    }
+    // Restricted to its owner, the same key works.
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let (mut child, port) = spawn(
+        dir.path(),
+        &[
+            "--tls",
+            "client",
+            "--tls-cert",
+            cert.to_str().unwrap(),
+            "--tls-key",
+            key.to_str().unwrap(),
+        ],
+        &[],
+    );
+    let https = Client::https(format!("127.0.0.1:{port}"), &ca.ca);
+    assert!(
+        eventually(Duration::from_secs(10), || {
+            let https = https.clone();
+            async move {
+                https
+                    .get_path_result("/health/ready")
+                    .await
+                    .is_ok_and(|r| r.status == 200)
+            }
+        })
+        .await,
+        "the node with a 0600 key did not serve HTTPS"
+    );
+    sigterm(&child);
+    assert!(wait_exit(&mut child, Duration::from_secs(15)).success());
+}
+
+#[tokio::test]
 async fn wrong_cluster_name_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = start(dir.path(), &["--cluster-name", "prod"]).await;
