@@ -65,9 +65,10 @@ modes means restarting every node.
 
 ### Serving
 
-`http::serve` takes an optional `TlsAcceptor`. Each accepted connection finishes its handshake
-in the connection's own task, within 10 seconds, so a slow or silent client cannot block the
-accept loop. A failed or timed-out handshake is logged at debug level (it is normal internet
+`http::serve` takes an optional `TlsServer` (the acceptor plus the API's failure counter). Each
+accepted connection finishes its handshake in the connection's own task, within
+`tls::HANDSHAKE_TIMEOUT` (10 seconds), so a slow or silent client cannot block the accept loop;
+a graceful stop abandons handshakes in progress. The server offers ALPN `http/1.1` only. A failed or timed-out handshake is logged at debug level (it is normal internet
 noise on an exposed port) and counted in `tidedb_tls_handshake_failures_total{api="client"|"peer"}`.
 Graceful drain and the test cluster's "crash" (aborting the task) behave as before.
 
@@ -86,15 +87,20 @@ without system roots (the image), HTTPS works only with `--ca-cert`.
 `tidedb certs ca --out DIR` writes `ca.crt` and `ca.key`; `tidedb certs node --ca DIR --out DIR
 --name NAME --host H...` writes `NAME.crt` and `NAME.key` signed by that CA, with every `--host`
 as a DNS or IP subject alternative name, both key usages, and `localhost` and `127.0.0.1` added.
-Private keys are written with mode 0600 and never overwritten.
+The CA is limited to signing end-entity certificates (path length 0). Validity: `--days`,
+3650 for the CA and 825 for node certificates, starting an hour in the past to tolerate clocks
+a little behind. Private keys are written with mode 0600 and never overwritten (files are
+created with `create_new`, after checking that none of the outputs exists).
 
 ### Kubernetes
 
 `tls.enabled: true` sets `TIDEDB_TLS=all` and mounts a Secret with `tls.crt`, `tls.key` and
-`ca.crt` at `/etc/tidedb/tls`:
+`ca.crt` read-only at `/etc/tidedb/tls`, with mode 0440 so only the TideDB group (`fsGroup`)
+reads the key:
 
 - `tls.existingSecret` names a Secret the operator provides (for example from cert-manager).
-- Otherwise the chart creates one with Helm's `genCA` and `genSignedCert` (10 years), with SANs
+- Otherwise the chart creates one with Helm's `genCA` and `genSignedCert` (RSA 2048, valid
+  `tls.generatedDays`, default 3650), with SANs
   for every pod's peer DNS name (`*.<peer service>.<namespace>.svc[.<domain>]`), the client
   Service names, `localhost` and `127.0.0.1`. It uses `lookup` to keep an existing generated
   Secret on upgrade, so `helm upgrade` does not hand the pods a new CA mid-rollout, and marks it
@@ -106,8 +112,9 @@ Probes use `scheme: HTTPS` (the kubelet does not verify the certificate). The `h
 mounts the CA. The ServiceMonitor scrapes over HTTPS with the CA and the client Service name;
 annotation-based scraping gets `prometheus.io/scheme: https`.
 
-`scripts/k8s-e2e.sh --tls` installs with `tls.enabled=true`, runs its client pod with the CA
-and `TIDEDB_NODE=https://...`, and scrapes metrics through the API server's pod proxy
+`scripts/k8s-e2e.sh --tls` installs with `tls.enabled=true`, copies the generated CA into its
+client pod (`TIDEDB_CA_CERT`), addresses the Service as `https://tidedb:7070`, checks that plain
+HTTP is refused and that the generated Secret survives the upgrades, and scrapes metrics through the API server's pod proxy
 (`pods/https:NAME:7070/proxy/metrics`), which works in both modes. `scripts/vm-check k8s-tls`
 runs it in the test VM. Before building the image, `scripts/vm-check` runs `scripts/vm
 lock-free`, so a lock held by another project no longer costs an image build (review note on
