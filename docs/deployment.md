@@ -473,9 +473,9 @@ Every node serves `GET /metrics` on its client port, in the Prometheus text form
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `tidedb_requests_total` | counter | `op` (put/get/delete), `status` (ok or error code) | client requests this node coordinated |
+| `tidedb_requests_total` | counter | `op` (put/get/delete/scan, one scan page), `status` (ok or error code) | client requests this node coordinated |
 | `tidedb_request_duration_seconds` | histogram | `op` | latency of those requests (0.5 ms … 10 s buckets) |
-| `tidedb_replica_requests_total` | counter | `kind` (write/read), `result` (ok/error) | requests to replicas, including this node |
+| `tidedb_replica_requests_total` | counter | `kind` (write/read/scan), `result` (ok/error) | requests to replicas, including this node |
 | `tidedb_hints_stored_total` | counter | | hints stored for unreachable replicas |
 | `tidedb_hints_delivered_total` | counter | | hints delivered after the replica came back |
 | `tidedb_hints_dropped_total` | counter | | hints dropped (expired or hint file full) |

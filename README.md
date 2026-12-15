@@ -43,6 +43,7 @@ accepting reads and writes. When the node returns, the others catch it up automa
 | Conflicts | **Hybrid logical clocks** + last-write-wins; tombstones for deletes | [timestamps](docs/architecture.md#timestamps-and-last-write-wins) |
 | Self-healing | **Hinted handoff**, **read repair**, **Merkle-tree anti-entropy** that sends only differing buckets | [hints](docs/architecture.md#hinted-handoff), [repair](docs/architecture.md#anti-entropy-repair) |
 | Topology | New nodes **stream their data before serving reads**; **decommission** hands data over; dead nodes can be removed | [topology](docs/architecture.md#topology-changes) |
+| Scans | **Paged scans in token order** over the whole ring, merged from as many replicas as the consistency level needs, with a cursor that survives nodes joining and leaving; `tidedb scan` exports every key | [scans](docs/architecture.md#paged-scans-listing-every-key) |
 | Backups | **Snapshots** from a flush and hard links, `tidedb cluster snapshot` to a directory or **S3-compatible storage** (Signature Version 4), **restore** into a cluster of any size that reads every key back | [backups](docs/operations.md#backups-and-restore) |
 | Operations | Config by flags or `TIDEDB_*` env vars, **JSON logs**, liveness/readiness probes, graceful drain on SIGTERM, **Prometheus metrics** | [operations](docs/operations.md) |
 | Security | **TLS** for clients and **mutual TLS** between nodes; **token authentication** with roles (monitor, read, write, admin), stored as hashes and revocable without a restart | [TLS](docs/operations.md#tls), [authentication](docs/operations.md#authentication) |
@@ -165,6 +166,7 @@ tidedb [--node http://127.0.0.1:7070] [--ca-cert ca.crt] [--token-file my.token]
 | `tidedb put <key> <value>` | store a value; use `-` to read the value from stdin |
 | `tidedb get <key>` | print the value to stdout; exit code 2 if the key does not exist |
 | `tidedb delete <key>` | delete a key |
+| `tidedb scan [--keys-only] [--limit N] [--cursor C]` | print every key, one JSON line each (value in base64), in token order; on failure prints the cursor to resume from |
 | `tidedb cluster status [--json]` | members, status and ring share, as seen by the target node (`*`) |
 | `tidedb cluster repair` | run anti-entropy repair on the target node now |
 | `tidedb cluster cleanup` | delete data the node no longer replicates (after adding nodes) |
@@ -199,6 +201,7 @@ tidedb cluster status --json
 | `PUT /v1/kv/{key}?consistency=` | store the request body; returns `{"key","timestamp","acks"}` |
 | `GET /v1/kv/{key}?consistency=` | raw value, timestamp in `X-TideDB-Timestamp`; `404` if missing |
 | `DELETE /v1/kv/{key}?consistency=` | delete (writes a tombstone) |
+| `GET /v1/scan?cursor=&limit=&consistency=&values=` | one page of every key in token order: `{"records":[{"key","value","timestamp"}],"next"}`, values in base64, `next` is `null` at the end ([exporting](docs/operations.md#exporting-every-key)) |
 | `GET /v1/cluster` | members, status, ring shares |
 | `POST /v1/admin/repair` · `cleanup` · `decommission` · `remove/{node_id}` | maintenance |
 | `POST` · `GET /v1/admin/snapshots`, `GET` · `DELETE /v1/admin/snapshots/{name}[/{file}]`, `POST /v1/admin/load` | snapshots and restore ([backups](docs/operations.md#backups-and-restore)) |
@@ -211,7 +214,7 @@ Errors are JSON, `{"error":{"code":"...","message":"..."}}`, with codes `invalid
 ## Documentation
 
 - [docs/architecture.md](docs/architecture.md): how it works and why, explained from first principles
-- [docs/operations.md](docs/operations.md): configuration reference, TLS, health checks, logs, backups and runbooks (back up and restore, add, decommission and remove nodes, repair, cleanup, certificate rotation)
+- [docs/operations.md](docs/operations.md): configuration reference, TLS, health checks, logs, backups, exporting every key and runbooks (back up and restore, add, decommission and remove nodes, repair, cleanup, certificate rotation)
 - [docs/deployment.md](docs/deployment.md): container image, docker compose, Helm/Kubernetes, metrics reference, alert runbooks, CI/CD
 - [docs/testing.md](docs/testing.md): test strategy, and which test covers which requirement
 - [docs/benchmarks.md](docs/benchmarks.md): measured throughput and latency
@@ -275,11 +278,6 @@ scripts/vm delete                               # clean up after --keep or an in
 Possible next steps, roughly in order of value. Each would be planned as an OpenSpec change
 first.
 
-- **Paged scans by token range.** Records are stored in hash order (by token, then key), so
-  queries in key order across the cluster do not fit the design. A paged scan over the ring
-  does: list or export every key one token range at a time, from a quorum of replicas, with a
-  cursor to resume. That covers exports and "visit every key". Ordered range queries and
-  secondary indexes would need another way of partitioning data and stay out of scope.
 - **Zone-aware replicas, then several regions.** First, place the N copies of a key in
   different racks or zones, so that losing a whole zone keeps every key readable. Then
   replication across regions: a replication factor per region and a consistency level that

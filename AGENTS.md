@@ -27,6 +27,7 @@ scripts/dev ./check                          # every check: run before committin
 scripts/dev ./check style                    # formatting and lints only, while working
 scripts/dev --net ./check security           # also the dependency-age rule, cargo-deny (deny.toml) and Trivy scans
 scripts/dev cargo test -p tidedb-node --test replication   # one integration test file
+scripts/dev cargo test -p tidedb-node --test scan          # paged scans across replicas
 TIDEDB_TEST_LOG=debug scripts/dev cargo test -p tidedb-node --test hints   # node logs in cluster tests
 scripts/dev cargo test -p tidedb-node --test chaos -- --ignored --nocapture # chaos (CHAOS_SEED, CHAOS_SECS)
 scripts/check-image.sh tidedb:local          # image behaviour (after docker buildx build --load -t tidedb:local .)

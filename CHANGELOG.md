@@ -7,6 +7,16 @@ and the project uses [semantic versioning](https://semver.org/).
 
 ### Added
 
+- **Paged scans.** `GET /v1/scan?cursor=&limit=&consistency=&values=` returns every key one page
+  at a time in token order, merged from as many replicas as the consistency level needs (newest
+  version of each key, deleted keys left out, values in base64), for the `read` role. The cursor
+  is a position in token space, so it stays valid when nodes join or leave. `tidedb scan
+  [--keys-only] [--limit N] [--cursor C]` follows the pages to the end and prints one JSON line
+  per key; when a page fails it prints the cursor to resume from. Pages are counted as
+  `tidedb_requests_total{op="scan"}`, replica requests as
+  `tidedb_replica_requests_total{kind="scan"}`.
+- **Storage engine:** `Engine::scan_page` reads one page of a token interval, starting at the
+  SSTable block that holds the start position.
 - **Backups and restore.** `tidedb cluster snapshot --to DIR|s3://BUCKET/PREFIX` takes a
   snapshot on every node (a memtable flush plus hard links of the SSTables, no copy on the
   node), copies the files to a directory or S3-compatible object storage (AWS Signature

@@ -170,7 +170,7 @@ may do. The peer API is not affected; mutual TLS (`--tls peer`) decides who may 
 | Role | Allows |
 |---|---|
 | `monitor` | `GET /metrics` and `GET /v1/cluster` (Prometheus, dashboards) |
-| `read` | the above, plus reading keys |
+| `read` | the above, plus reading keys and scanning them (exports) |
 | `write` | the above, plus writing and deleting keys (applications) |
 | `admin` | everything, including repair, cleanup, decommission and remove (operators) |
 
@@ -437,6 +437,44 @@ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" http://node:7070/v1/admin/sn
 | `POST /v1/admin/load?consistency=` | store a postcard-encoded list of records with their timestamps (up to 16 MiB); used by `restore` |
 
 Names are 1 to 64 characters from `A-Z a-z 0-9 . _ -` and do not start with a dot.
+
+## Exporting every key
+
+`tidedb scan` lists every key of the cluster, a page at a time, and prints one JSON line per key
+with its value in base64 and its timestamp (a `read` token is enough). Keys come in token order,
+which looks random; sort the output if you need key order.
+
+```bash
+tidedb scan --consistency quorum > export.jsonl
+# {"key":"user:42","value":"eyJuYW1lIjoiQWRhIn0=","timestamp":"1797269597197.0.25151394"}
+tidedb scan --keys-only | grep -c '^user:'          # how many keys start with user:?
+jq -r '.value | @base64d' export.jsonl | head -3    # values that are text
+```
+
+| Option | Meaning |
+|---|---|
+| `scan --keys-only` | print only the keys, one per line (a key that is not UTF-8 as `base64:` and its base64) |
+| `scan --limit N` | records per page, 1 to 10,000 (default 1,000); a page also stops at about 4 MiB |
+| `scan --cursor C` | start from a cursor instead of the beginning of the ring |
+| `scan --consistency CL` | `one`, `quorum` (default) or `all`, per page, as for reads |
+
+**Runbook: a scan failed.** If a page fails (a node is down at `all`, a timeout), the lines already
+printed are valid and the CLI prints the error and `resume with --cursor C` to stderr and exits
+with code 1. Fix the cause or lower the consistency level, then continue with
+`tidedb scan --cursor C ... >> export.jsonl`. A cursor stays valid when nodes join or leave.
+
+**Cost.** A full scan reads every key from as many replicas as the level needs: about as costly
+as reading every key once, plus one request per ring interval per replica (a three-node cluster
+has a few hundred intervals). Run exports at `one` or `quorum`, off-peak on large clusters. A
+scan is not a point-in-time copy: keys written or deleted while it runs may or may not appear.
+For a consistent copy of the data use a [backup](#backups-and-restore).
+
+The API is `GET /v1/scan?cursor=&limit=&consistency=&values=`; each page is
+`{"records": [{"key", "value", "timestamp"}], "next": CURSOR | null}`, with `values=false` to
+leave values out. A malformed cursor or a limit outside 1 to 10,000 gets `400 invalid_request`;
+too few live replicas for an interval gets `503 insufficient_replicas`, and the same cursor
+works again later. Pages are counted in `tidedb_requests_total{op="scan"}` and the requests to
+replicas in `tidedb_replica_requests_total{kind="scan"}`.
 
 ## Health checks
 

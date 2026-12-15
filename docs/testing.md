@@ -68,6 +68,10 @@ temporarily broken on purpose (a "mutation") to confirm the test fails, then res
 | `--s3-endpoint` carries nothing unsigned | the query check removed | `endpoint_is_scheme_host_and_port_only` fails on `https://s3.example.com/?x-id=1` |
 | Object storage requests are correctly signed | `x-amz-content-sha256` left out of the signed headers | `cluster_snapshot_to_object_storage` fails (the test server answers `403 SignatureDoesNotMatch`) |
 | The image can reach HTTPS object storage | the image built without `ca-certificates` | `scripts/check-image.sh` step 7 fails ("No CA certificates were loaded from the system") |
+| A storage page starts at the right SSTable block | the start block off by one (the block after the one holding the start position) | `pages_cover_a_range` and the model-based property test fail |
+| A storage page continues after its start position | the SSTable iterator ignores the start position | `pages_cover_a_range` and the property test fail ("a page went back") |
+| A storage page cut short in a memtable ends there | the memtable's cut ignored | `pages_cover_a_range` and the property test fail |
+| A replica answer cut short hides no key | the coordinator's merge ignores "more follows" | `merge_stops_at_a_short_answer`, `short_replica_answer_hides_no_key` (11 of the 20 live large keys missing), `scan_visits_every_key_once` (818 of 900 keys) and `scan_resumes_after_a_node_joins` (583 of 600) fail |
 
 Two of these checks found real problems in the tests themselves (the first property test
 version could not reach the purge path, and the clock-skew harness was not passing the
@@ -466,3 +470,34 @@ These come from the `add-backups` change.
 |---|---|
 | HTTPS client for object storage | `scripts/check-image.sh` (step 7) |
 | Backup check in the VM | `scripts/check-backup.sh` (`scripts/vm-check backup`) |
+
+## Paged scan scenarios
+
+These come from the `add-paged-scans` change.
+
+### storage-engine (paged range iteration)
+
+| Scenario | Test |
+|---|---|
+| Pages cover a range | `tidedb-storage/src/engine.rs::pages_cover_a_range`; `tidedb-storage/tests/model.rs::engine_matches_model` (pages of the whole ring equal one full scan after every random operation) |
+
+### scans
+
+| Scenario | Test |
+|---|---|
+| Scan visits every key once | `tidedb-node/tests/scan.rs::scan_visits_every_key_once`, `::keys_that_are_not_utf8_are_returned_in_base64` |
+| Keys without values | `tidedb-node/tests/scan.rs::scan_visits_every_key_once` (second half) |
+| Invalid scan parameters | `tidedb-node/tests/scan.rs::invalid_scan_parameters_are_refused`; `tidedb-node/src/scan.rs::cursor_round_trip_and_refusals` |
+| Scan at all returns the newest version | `tidedb-node/tests/scan.rs::scan_at_all_returns_the_newest_version`; `tidedb-node/src/scan.rs::merge_keeps_the_newest_version_of_each_key` |
+| Short replica answer hides no key | `tidedb-node/tests/scan.rs::short_replica_answer_hides_no_key`; `tidedb-node/src/scan.rs::merge_stops_at_a_short_answer` |
+| Scan with a replica down | `tidedb-node/tests/scan.rs::scan_with_a_replica_down` |
+| Resume after a node joins | `tidedb-node/tests/scan.rs::scan_resumes_after_a_node_joins` |
+
+### cli-client, client-authentication, metrics (scan additions)
+
+| Scenario | Test |
+|---|---|
+| Export every key | `tidedb-cli/tests/cli.rs::scan_exports_every_key`, `::keys_only_prints_binary_keys_in_base64` |
+| Resume a failed scan | `tidedb-cli/tests/cli.rs::failed_scan_prints_the_cursor_to_resume_from`, `::scan_failing_after_some_pages_keeps_the_printed_lines` |
+| Roles limit what a token can do (now with scans) | `tidedb-node/tests/auth.rs::roles_limit_what_a_token_can_do`; `tidedb-node/src/auth.rs::each_route_needs_its_role` |
+| Scan pages are counted | `tidedb-node/tests/metrics.rs::scan_pages_are_counted` |

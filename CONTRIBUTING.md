@@ -26,6 +26,7 @@ scripts/dev                              # a shell; then scripts/cluster.sh up f
 | TLS (`tls.rs`, `http.rs`, `transport.rs`, the CLI's TLS) | `scripts/dev cargo test -p tidedb-node --test tls` and `-p tidedb-cli`; images: `scripts/check-image.sh` step 5 |
 | Authentication (`auth.rs`, the CLI's tokens) | `scripts/dev cargo test -p tidedb-node --test auth --test process` and `-p tidedb-cli` |
 | Backups (`snapshot.rs`, `backup.rs`, `s3.rs`, the engine's snapshots) | `scripts/dev cargo test -p tidedb-storage --lib snapshot`, `-p tidedb-node --test backups` and `-p tidedb-cli --test backup`; then `scripts/vm-check backup` (a real S3-compatible server) |
+| Scans (`scan.rs`, the engine's `scan_page`, `tidedb scan`) | `scripts/dev cargo test -p tidedb-storage` (the model test pages the whole ring), `-p tidedb-node --lib scan --test scan` and `-p tidedb-cli --test cli scan` |
 | Replication, membership or repair | `scripts/dev cargo test -p tidedb-node --test chaos -- --ignored` |
 
 CI runs all of this on every pull request (see `.github/workflows/ci.yml`).

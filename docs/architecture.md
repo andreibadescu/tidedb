@@ -676,6 +676,64 @@ the request, keyed with a key derived from the secret, the date and the region).
 hundred lines on top of the HTTP and cryptography libraries TideDB already uses, instead of an
 SDK.
 
+## Paged scans: listing every key
+
+A read needs the key. To list the keys of a cluster, export its data or visit every key in a
+batch job, `GET /v1/scan` returns the keys one page at a time (`tidedb scan` follows the pages
+to the end).
+
+**Token order, not key order.** Every node stores its records sorted by token (the key's hash),
+then key: that is how the memtable and the SSTables are sorted, and how the ring divides the
+data. A scan therefore returns keys in `(token, key)` order. It looks random to a person, but no
+node has to sort anything, and the position reached so far is just a token and a key. A scan in
+key order would have to ask every node for its smallest keys and merge them, for every page.
+Ordered range queries ("`user:100` to `user:200`") would need data partitioned by key range, a
+different design.
+
+**The cursor is a position, not a node.** A page ends with `next`, a cursor such as
+`00a3f2c4e5b6d7e8.757365723a3432`: 16 hex digits of token, then the last key returned (in hex).
+It names no node and no range, so it stays valid when nodes join, leave or are removed between
+pages: the next page looks at the ring as it is then and continues at the same position. Pages
+only move forward, so a key is returned at most once. `next` is `null` only at the end of the
+ring.
+
+**One page on one node.** `Engine::scan_page(lo, hi, after, limit, max_bytes)` returns the
+newest version of each key in the token interval `[lo, hi]` that comes after the position, up to
+a record count and a byte count, and whether more records follow. It is the k-way merge
+compaction uses, over the memtables (copying at most one page from each) and every SSTable, read
+block by block from the block that holds the start position (found in the block index). Memory
+is one block per SSTable plus the page, however large the interval. Deletes (tombstones) are
+included, because the coordinator needs them.
+
+**One page across replicas.** The coordinator splits the ring into intervals that do not wrap,
+each with its replicas, and walks them in token order from the cursor. For each interval it asks
+the replicas the way a read does (every live replica, waiting for as many answers as the
+consistency level needs) and keeps, for each key, the version with the highest timestamp. A
+newer delete on one replica therefore hides an older value on another, and deleted keys are left
+out of the answer. Two rules keep the merge correct:
+
+- **A short answer only counts up to its last record.** Each replica stops at the page's record
+  or byte limit. If one replica stopped early (say, its values are large), it has said nothing
+  about the keys after its last record, and another replica's answer cannot speak for them: a
+  key only it holds would be skipped for good. So the merged answer stops at the smallest last
+  record of any replica that said "more follows", and the page ends there.
+- **Bounded work per page.** A page ends after `limit` records (deletes count too, so a range
+  full of deletes cannot make one page read without end), at about 4 MiB, after 64 intervals,
+  or at the end of the ring. A page can thus hold fewer keys than asked for, or none, while
+  `next` is not `null`; clients simply follow `next`.
+
+**What a scan guarantees.** For each key, the page that covers it behaves like a read at the same
+consistency level: at `quorum`, a value written at `quorum` before that page was requested is
+returned (or a newer one), and a key deleted that way is not. Pages run at different times, so a
+scan is not a snapshot of one instant: keys written or deleted during a scan may or may not
+appear. Scans do not repair replicas (anti-entropy repair does that), and a scan at `one` can
+miss what only other replicas hold, exactly as a read at `one` can. A full scan reads every key
+from the replicas the level needs, about as costly as reading every key once, so exports should
+run at `one` or `quorum`, not `all`.
+
+Code: `Engine::scan_page` in `crates/tidedb-storage/src/engine.rs`; the cursor, the merge and
+the page walk in `crates/tidedb-node/src/scan.rs`.
+
 ## TLS: encryption and who may join
 
 Without TLS, everything TideDB sends crosses the network as plain text: client reads and
@@ -748,7 +806,7 @@ How a request is checked: an axum middleware layer wraps every route of the clie
 before the handler. It takes the route the request matched (for example `/v1/kv/{key}`, not the
 raw path, so odd spellings of a path cannot slip past) and the method, and looks up the role
 needed: none for the health probes, `monitor` for metrics and cluster status, `read` for `GET`
-of a key, `write` for `PUT` and `DELETE`, `admin` for anything else, including any endpoint
+of a key and for scans, `write` for `PUT` and `DELETE`, `admin` for anything else, including any endpoint
 added later and not yet listed (a new endpoint is never open by mistake). Requests that match no
 route need a token of any role. A refused request gets `401` or `403` and never reaches the data.
 
