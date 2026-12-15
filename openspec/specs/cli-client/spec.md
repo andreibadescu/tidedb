@@ -31,7 +31,7 @@ Each command SHALL accept `--consistency`. A missing key SHALL make `get` exit w
 
 ### Requirement: Cluster commands
 The CLI SHALL provide:
-- `cluster status`, which shows members, their status and their ring share in a table, or as JSON with `--json`
+- `cluster status`, which shows members, their zone, status and ring share in a table, or as JSON with `--json`
 - `cluster repair`, `cluster cleanup` and `cluster decommission`, which run against the target node
 - `cluster remove <node-id>`
 - `cluster snapshot --to DEST`, which backs up every node (see the backups specification)
@@ -40,7 +40,11 @@ and `restore --from SRC`, which loads a backup into the target node's cluster.
 
 #### Scenario: Status table
 - **WHEN** a user runs `tidedb cluster status` against a healthy three-node cluster
-- **THEN** the CLI prints a table with one row per node, showing node ID, address, status and ring share
+- **THEN** the CLI prints a table with one row per node, showing node ID, address, zone, status and ring share
+
+#### Scenario: Status table with zones
+- **WHEN** a user runs `tidedb cluster status` against a cluster whose nodes run in zones `a`, `b` and `c`
+- **THEN** the `ZONE` column shows each node's zone
 
 ### Requirement: Benchmark command
 `tidedb bench` SHALL run a configurable load (number of operations, concurrency, value size, read/write ratio, consistency level) against one or more nodes. It SHALL report throughput, latency percentiles (p50, p95, p99) and the error count.
