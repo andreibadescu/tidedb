@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # End-to-end test of the TideDB Helm chart on a local kind cluster.
 #
-#   scripts/k8s-e2e.sh [--reuse-cluster] [--keep] [--skip-build] [--tls]
+#   scripts/k8s-e2e.sh [--reuse-cluster] [--keep] [--skip-build] [--tls] [--auth]
 #
 #   --reuse-cluster  use the current kubectl context instead of creating a kind cluster (CI)
 #   --keep           leave the cluster running afterwards
 #   --skip-build     use an existing tidedb:e2e image
 #   --tls            install with tls.enabled=true: every step talks HTTPS to the nodes
+#   --auth           install with auth.enabled=true: every step sends a token
 #
 # Steps: build the image, load it into kind, install the chart, run `helm test`, then check
-# reads and writes through the Service, recovery from a deleted pod, a rolling restart under
-# load, scaling out to 4 and back in to 3, and the metrics endpoint.
+# reads and writes through the Service, (with --auth) refused requests and a token added
+# without restarts, recovery from a deleted pod, a rolling restart under load, scaling out to 4
+# and back in to 3, and the metrics of every pod (read with `tidedb metrics` inside the pods).
 # The single-quoted scripts run inside the client pod and expand there.
 # shellcheck disable=SC2016
 set -euo pipefail
@@ -22,14 +24,15 @@ NODE_IMAGE=${KIND_NODE_IMAGE:-kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf9
 NS=tidedb-e2e
 RELEASE=tidedb
 IMAGE=tidedb:e2e
-REUSE=false KEEP=false BUILD=true TLS=false
+REUSE=false KEEP=false BUILD=true TLS=false AUTH=false
 for arg in "$@"; do
   case $arg in
     --reuse-cluster) REUSE=true ;;
     --keep) KEEP=true ;;
     --skip-build) BUILD=false ;;
     --tls) TLS=true ;;
-    *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    --auth) AUTH=true ;;
+    *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
 done
 SCHEME=http
@@ -49,11 +52,14 @@ wait_members() { # status count timeout_s
   for _ in $(seq 1 "$3"); do [[ $(members "$1" 2>/dev/null) == "$2" ]] && return 0; sleep 1; done
   fail "expected $2 members '$1', got $(members "$1")"
 }
-scrape_all() { # sum of a metric over all ready pods, scraped through the API server's pod proxy
+# Metrics are read with the CLI inside each pod, which has the node address, the CA and the
+# admin token in its environment. (The API server's pod proxy would drop an Authorization
+# header, so it cannot reach /metrics on a node that requires a token.)
+scrape() { k exec "$1" -c tidedb -- tidedb metrics; }
+scrape_all() { # sum of a metric over all running pods
   local total=0 v
   for pod in $(k get pods -l app.kubernetes.io/name=tidedb -o jsonpath='{.items[*].metadata.name}'); do
-    v=$(kubectl get --raw "/api/v1/namespaces/$NS/pods/$SCHEME:$pod:7070/proxy/metrics" 2>/dev/null |
-      awk -v m="$1" '$1==m {print $2}')
+    v=$(scrape "$pod" 2>/dev/null | awk -v m="$1" '$1==m {print $2}')
     total=$(python3 -c "print(int(float('${total}')+float('${v:-0}')))")
   done
   echo "$total"
@@ -73,11 +79,12 @@ if ! $REUSE || kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
   kind load docker-image "$IMAGE" --name "$CLUSTER" >/dev/null
 fi
 
-step "install the chart (3 replicas, NetworkPolicy on, TLS $TLS)"
+step "install the chart (3 replicas, NetworkPolicy on, TLS $TLS, authentication $AUTH)"
 kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 helm upgrade --install "$RELEASE" deploy/helm/tidedb -n "$NS" --wait --timeout 5m \
   --set image.repository=tidedb --set image.tag=e2e --set image.pullPolicy=Never \
-  --set networkPolicy.enabled=true --set resources.requests.cpu=50m --set tls.enabled="$TLS"
+  --set networkPolicy.enabled=true --set resources.requests.cpu=50m --set tls.enabled="$TLS" \
+  --set auth.enabled="$AUTH"
 k get pods -o wide
 if $TLS; then
   # The generated Secret must survive every later upgrade unchanged.
@@ -89,9 +96,17 @@ helm test "$RELEASE" -n "$NS" --logs | tail -12
 
 step "client pod"
 k delete pod tidedb-client --ignore-not-found --wait >/dev/null
+client_env=(--env TIDEDB_CA_CERT=/tmp/ca.crt)
+$AUTH && client_env+=(--env TIDEDB_TOKEN_FILE=/tmp/admin.token)
 k run tidedb-client --image "$IMAGE" --image-pull-policy Never --restart Never \
-  --env TIDEDB_CA_CERT=/tmp/ca.crt --command -- sleep 7200 >/dev/null
+  "${client_env[@]}" --command -- sleep 7200 >/dev/null
 k wait --for=condition=Ready pod/tidedb-client --timeout 120s >/dev/null
+if $AUTH; then
+  for role in admin monitor; do
+    k get secret "$RELEASE-auth" -o jsonpath="{.data.$role-token}" | base64 -d |
+      k exec -i tidedb-client -- sh -c "cat > /tmp/$role.token"
+  done
+fi
 if $TLS; then
   k get secret "$RELEASE-tls" -o jsonpath='{.data.ca\.crt}' | base64 -d | k exec -i tidedb-client -- sh -c 'cat > /tmp/ca.crt'
   plain=$(k exec tidedb-client -- tidedb --node "$RELEASE:7070" health 2>&1) && fail "plain HTTP was answered by a TLS node"
@@ -102,6 +117,46 @@ cli cluster status
 cli put e2e:hello world --consistency all >/dev/null 2>&1
 [[ $(cli get e2e:hello --consistency all) == world ]] || fail "put/get through the Service"
 echo "put/get through the Service: ok"
+
+if $AUTH; then
+  step "authentication"
+  refused=$(k exec tidedb-client -- sh -c 'unset TIDEDB_TOKEN_FILE; tidedb --node '"$NODE"' get e2e:hello 2>&1') &&
+    fail "a request without a token was answered"
+  grep -q "unauthorized (401)" <<<"$refused" || fail "no token: expected 401, got: $refused"
+  echo "without a token: refused ($refused)"
+  refused=$(k exec tidedb-client -- tidedb --node "$NODE" --token-file /tmp/monitor.token put e2e:hello changed 2>&1) &&
+    fail "the monitor token could write"
+  grep -q "forbidden (403)" <<<"$refused" || fail "monitor token: expected 403, got: $refused"
+  [[ $(cli get e2e:hello --consistency all) == world ]] || fail "the refused write changed the value"
+  k exec tidedb-client -- tidedb --node "$NODE" --token-file /tmp/monitor.token metrics | grep -q '^tidedb_ready 1' ||
+    fail "the monitor token cannot read metrics"
+  echo "monitor token: metrics yes, writes no ($refused)"
+  # A new token, added to the Secret's token file, must work on every pod without a restart.
+  line=$(k exec tidedb-client -- tidedb token create --name e2e-reader --role read --out /tmp/reader.token)
+  restarts=$(k get pods -l app.kubernetes.io/name=tidedb -o jsonpath='{range .items[*]}{.metadata.uid}/{.status.containerStatuses[0].restartCount} {end}')
+  tokens=$(k get secret "$RELEASE-auth" -o jsonpath='{.data.tokens}' | base64 -d)
+  printf '%s\n%s\n' "$tokens" "$line" | base64 | tr -d '\n' >/tmp/tidedb-e2e-tokens.b64
+  k patch secret "$RELEASE-auth" --type merge -p "{\"data\":{\"tokens\":\"$(cat /tmp/tidedb-e2e-tokens.b64)\"}}" >/dev/null
+  added=$(date +%s)
+  for i in 0 1 2; do
+    pod_node=$SCHEME://$RELEASE-$i.$RELEASE-peer.$NS.svc:7070
+    for _ in $(seq 1 120); do
+      k exec tidedb-client -- tidedb --node "$pod_node" --token-file /tmp/reader.token get e2e:hello >/dev/null 2>&1 && break
+      sleep 2
+    done
+    [[ $(k exec tidedb-client -- tidedb --node "$pod_node" --token-file /tmp/reader.token get e2e:hello) == world ]] ||
+      fail "$RELEASE-$i does not accept the added token"
+  done
+  [[ $(k get pods -l app.kubernetes.io/name=tidedb -o jsonpath='{range .items[*]}{.metadata.uid}/{.status.containerStatuses[0].restartCount} {end}') == "$restarts" ]] ||
+    fail "pods were restarted to pick up the token"
+  echo "token added to the Secret: accepted by all 3 pods after $(($(date +%s) - added)) s, no pod restarted"
+  # The generated Secret, with the added token, must survive every later upgrade unchanged.
+  AUTH_SUM=$(k get secret "$RELEASE-auth" -o jsonpath='{.data}' | sha256sum)
+fi
+if $TLS; then
+  # The key is mounted from the Secret as root:fsGroup with mode 0440; the node accepted it.
+  echo "TLS key in the pod: $(k exec "$RELEASE-0" -c tidedb -- stat -L -c 'owner %u, group %g, mode %a' /etc/tidedb/tls/tls.key)"
+fi
 
 step "delete a pod while writing at quorum"
 k exec tidedb-client -- sh -c '
@@ -168,12 +223,24 @@ up=$(scrape_all 'tidedb_cluster_members{status="up"}')
 echo "tidedb_cluster_members{status=\"up\"} summed over pods: $up; requests served: $(scrape_all 'tidedb_requests_total{op="put",status="ok"}') puts"
 if $TLS; then
   peer_failures=$(scrape_all 'tidedb_tls_handshake_failures_total{api="peer"}')
-  scrape0=$(kubectl get --raw "/api/v1/namespaces/$NS/pods/https:$RELEASE-0:7070/proxy/metrics")
+  scrape0=$(scrape "$RELEASE-0")
   grep -qF 'tidedb_tls_handshake_failures_total{api="peer"}' <<<"$scrape0" ||
     fail "tidedb_tls_handshake_failures_total is not exported"
   echo "failed peer TLS handshakes summed over pods: $peer_failures"
   [[ $(k get secret "$RELEASE-tls" -o jsonpath='{.data}' | sha256sum) == "$SECRET_SUM" ]] || fail "the generated TLS Secret changed during the upgrades"
   echo "generated TLS Secret unchanged by the upgrades"
+fi
+
+if $AUTH; then
+  missing=$(scrape_all 'tidedb_auth_failures_total{reason="missing"}')
+  forbidden=$(scrape_all 'tidedb_auth_failures_total{reason="forbidden"}')
+  [[ $missing -ge 1 && $forbidden -ge 1 ]] || fail "refused requests are not counted (missing $missing, forbidden $forbidden)"
+  [[ $(scrape_all tidedb_auth_token_file_valid) == 3 ]] || fail "a node is not using the latest token file"
+  echo "refused requests counted over pods: missing $missing, forbidden $forbidden; token file valid on 3 pods"
+  [[ $(k exec tidedb-client -- tidedb --node "$NODE" --token-file /tmp/reader.token get e2e:hello) == world ]] ||
+    fail "the token added to the Secret was lost in the upgrades"
+  [[ $(k get secret "$RELEASE-auth" -o jsonpath='{.data}' | sha256sum) == "$AUTH_SUM" ]] || fail "the generated token Secret changed during the upgrades"
+  echo "generated token Secret (with the added token) unchanged by the upgrades"
 fi
 
 step "PASSED"

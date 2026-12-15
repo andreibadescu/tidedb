@@ -223,22 +223,29 @@ kubectl delete pvc -l app.kubernetes.io/instance=tidedb    # deletes all data
 `scripts/k8s-e2e.sh` (`--keep` leaves the cluster running; CI uses `--reuse-cluster
 --skip-build`) runs these steps. It needs a kind cluster, so it runs in CI, and locally only in the
 disposable test VM (`scripts/vm-check k8s`, see the README's Development section). With `--tls`
-(`scripts/vm-check k8s-tls`, and a second CI job) it installs the chart with
-`tls.enabled=true`, gives the client pod the generated CA, checks that plain HTTP to the Service
-is refused, runs every step over HTTPS, and at the end checks that the generated Secret was not
-changed by the upgrades. `/metrics` is scraped through the API server's pod proxy
-(`pods/https:NAME:7070/proxy/metrics`), which works with and without TLS:
+it installs the chart with `tls.enabled=true`, gives the client pod the generated CA, checks that
+plain HTTP to the Service is refused, runs every step over HTTPS, and at the end checks that the
+generated Secret was not changed by the upgrades. With `--auth` it installs with
+`auth.enabled=true`, gives the client pod the generated admin and monitor tokens, checks that a
+request without a token gets `401` and that the monitor token can read metrics but not write
+(`403`), adds a new token to the Secret's token file and waits until every pod accepts it
+without a restart, and at the end checks the failure counters and that the token Secret (with
+the added token) was not changed by the upgrades. `scripts/vm-check k8s-secure` and the second
+CI job run `--tls --auth`. Metrics are read with `tidedb metrics` inside each pod, which works
+in every mode (the API server's pod proxy would drop the token):
 
 1. Create a kind cluster, then build the image and load it.
 2. Install the chart with the NetworkPolicy on, then run `helm test`.
 3. Start an in-cluster client pod, then check cluster status and a put/get through the Service.
-4. Delete `tidedb-1` while writing at quorum. Every write must succeed, the hints must drain,
+4. With `--auth`: check the refused requests, then add a token to the Secret and wait until
+   every pod accepts it, without a restart.
+5. Delete `tidedb-1` while writing at quorum. Every write must succeed, the hints must drain,
    and every write must be readable.
-5. Run a `kubectl rollout restart` while a writer and a benchmark run. Nothing acknowledged may
+6. Run a `kubectl rollout restart` while a writer and a benchmark run. Nothing acknowledged may
    be lost.
-6. Scale out to 4, then in to 3 with the script. Expect 3 `up` and 1 `left`, with the data
+7. Scale out to 4, then in to 3 with the script. Expect 3 `up` and 1 `left`, with the data
    still readable.
-7. Check `/metrics` on every pod.
+8. Check the metrics of every pod.
 
 Run on 2026-12-14 (kind v0.33.0, Kubernetes v1.37.0, one node, Docker VM with 2 CPUs and
 2 GB), passed in 142 s:

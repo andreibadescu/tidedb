@@ -1,10 +1,11 @@
 #!/bin/sh
 # Run the multi-node checks in the disposable test VM:
-#   scripts/vm-check compose | k8s | k8s-tls | all [--keep]
-#   compose  scripts/check-compose.sh: 3 nodes, Prometheus and Grafana, failure demo, alert
-#   k8s      scripts/k8s-e2e.sh: the Helm chart on kind (failures, rolling restart, scaling)
-#   k8s-tls  scripts/k8s-e2e.sh --tls: the same with tls.enabled=true (HTTPS and mutual TLS)
-#   all      all three
+#   scripts/vm-check compose | k8s | k8s-secure | all [--keep]
+#   compose     scripts/check-compose.sh: 3 nodes, Prometheus and Grafana, failure demo, alert
+#   k8s         scripts/k8s-e2e.sh: the Helm chart on kind (failures, rolling restart, scaling)
+#   k8s-secure  scripts/k8s-e2e.sh --tls --auth: the same with tls.enabled=true (HTTPS and
+#               mutual TLS) and auth.enabled=true (tokens)
+#   all         all three
 # Builds tidedb:e2e in the default Colima VM, creates the test VM under the test-VM lock, loads
 # the image and the tracked files, runs the checks there, then deletes the VM and releases the
 # lock, whether the checks pass or fail. --keep leaves the VM (and the lock) for debugging;
@@ -15,8 +16,8 @@ cd "$root"
 what=${1-}
 keep=${2-}
 case "$what:$keep" in
-    compose: | k8s: | k8s-tls: | all: | compose:--keep | k8s:--keep | k8s-tls:--keep | all:--keep) ;;
-    *) echo 'Usage: scripts/vm-check compose | k8s | k8s-tls | all [--keep]' >&2; exit 2 ;;
+    compose: | k8s: | k8s-secure: | all: | compose:--keep | k8s:--keep | k8s-secure:--keep | all:--keep) ;;
+    *) echo 'Usage: scripts/vm-check compose | k8s | k8s-secure | all [--keep]' >&2; exit 2 ;;
 esac
 image=tidedb:e2e
 
@@ -58,9 +59,9 @@ if [ "$what" = k8s ] || [ "$what" = all ]; then
     # shellcheck disable=SC2016 # Expands inside the VM.
     scripts/vm ssh sh -c 'cd "$HOME/tidedb" && scripts/k8s-e2e.sh --skip-build' </dev/null
 fi
-if [ "$what" = k8s-tls ] || [ "$what" = all ]; then
-    echo "==> kind end-to-end test with TLS in the test VM" >&2
+if [ "$what" = k8s-secure ] || [ "$what" = all ]; then
+    echo "==> kind end-to-end test with TLS and authentication in the test VM" >&2
     # shellcheck disable=SC2016 # Expands inside the VM.
-    scripts/vm ssh sh -c 'cd "$HOME/tidedb" && scripts/k8s-e2e.sh --skip-build --tls' </dev/null
+    scripts/vm ssh sh -c 'cd "$HOME/tidedb" && scripts/k8s-e2e.sh --skip-build --tls --auth' </dev/null
 fi
 echo "==> all requested checks passed in the test VM" >&2

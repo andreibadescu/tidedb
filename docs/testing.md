@@ -279,7 +279,7 @@ These come from the `add-tls` change. The cluster tests use certificates from a 
 | Healthy with TLS | `scripts/check-image.sh` step 5 (certificates from the image's `tidedb certs`) |
 | Chart renders TLS | `scripts/check-chart.sh` |
 | Existing Secret used | `scripts/check-chart.sh` |
-| TLS cluster on kind | `scripts/k8s-e2e.sh --tls` (`scripts/vm-check k8s-tls`, CI `e2e` job with TLS) |
+| TLS cluster on kind | `scripts/k8s-e2e.sh --tls` (since add-authentication run as `--tls --auth` by `scripts/vm-check k8s-secure` and the CI `e2e` job with TLS and authentication) |
 
 ### test-vm (additions)
 

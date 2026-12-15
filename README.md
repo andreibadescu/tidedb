@@ -245,7 +245,7 @@ holds the machine-wide test-VM lock (`~/p/stack/.locks/test-vm`) while it exists
 ```bash
 scripts/vm-check compose                        # build the image, create the VM, run the compose check, delete the VM
 scripts/vm-check k8s                            # the same with the kind end-to-end test
-scripts/vm-check k8s-tls                        # the kind end-to-end test with TLS (`all` runs all three)
+scripts/vm-check k8s-secure                     # the kind end-to-end test with TLS and tokens (`all` runs all three)
 scripts/vm delete                               # clean up after --keep or an interrupted run
 ```
 
