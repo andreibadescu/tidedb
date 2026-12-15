@@ -275,17 +275,28 @@ scripts/vm delete                               # clean up after --keep or an in
 
 ## Roadmap
 
-Possible next steps, roughly in order of value. Each would be planned as an OpenSpec change
-first.
+Possible next steps, roughly in order of value. Each behaviour change would be planned as an
+OpenSpec change first.
 
+- **Release 0.3.0.** The unreleased work (zones, regions and `local_quorum`, paged scans, backups
+  and restore, the remembered member list) is on `main` and tested; a signed `v0.3.0` tag would
+  publish a versioned image, so the chart and the docs need not point at `main`.
+- **Zones from node labels without the race.** Kubernetes copies the topology labels onto a pod
+  only when it is bound, so a pod bound before its node is labelled pins an empty zone (see
+  [docs/deployment.md](docs/deployment.md#zones-and-regions-in-the-chart)). An opt-in setting
+  that makes a node refuse to start without a zone or region would turn that into a pod that
+  retries until it has them, instead of a node in the wrong place.
 - **Regions, further.** Changing the per-region list of a running cluster, streaming from the
   nearest region when a node joins, and limits on bandwidth between regions.
 - **One StatefulSet per zone in the Helm chart**, so pods of an existing release can be moved to
   zones without a new release.
+- **Small hardening.** Warn once, not every gossip round, when the data directory cannot be
+  synced after writing `members.json`; tell a truncated trailing message field apart from a
+  missing one; leave members that have left out of the warning about 0.2 nodes.
 - **Operations.** Backup schedules in the operator (a CronJob does it today), metrics and leader
-  election for the operator, node certificates reloaded
-  without a restart, and rolling upgrades of the on-disk format (each data directory already
-  records its format version, so a node could read the old format while writing the new one).
+  election for the operator, node certificates reloaded without a restart, and rolling upgrades
+  of the on-disk format (each data directory already records its format version, so a node could
+  read the old format while writing the new one).
 
 ## License
 
