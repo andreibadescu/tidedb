@@ -4,6 +4,11 @@
 //! at pseudo-random positions. A key hashes to a position and belongs to the next N distinct
 //! nodes clockwise (N = replication factor). Adding a node only takes over the arcs just
 //! before its markers, so only a small share of keys move.
+//!
+//! With zones (racks, availability zones), the walk first takes only nodes from zones that hold
+//! no copy yet, so the N copies land in different zones and losing one zone keeps a majority of
+//! every key's copies. Once every zone holds a copy, the walk takes the next nodes not taken
+//! yet. Nodes without a zone count as one zone, so a ring without zones places keys as before.
 
 use std::collections::HashMap;
 
@@ -28,25 +33,56 @@ pub fn tokens_for(node: Uuid, vnodes: usize) -> Vec<u64> {
 pub struct Ring {
     rf: usize,
     nodes: Vec<Uuid>,
+    /// Each node's zone, by index into `nodes` (empty: no zone).
+    zones: Vec<String>,
+    /// Each node's zone as a small number, by index into `nodes`.
+    zone_ids: Vec<u32>,
+    /// Number of distinct zones (nodes without a zone count as one).
+    zone_count: usize,
     /// `(token, index into nodes)`, sorted.
     tokens: Vec<(u64, u32)>,
 }
 
 impl Ring {
+    /// A ring whose members have no zone.
     pub fn new(members: impl IntoIterator<Item = (Uuid, Vec<u64>)>, rf: usize) -> Self {
-        let mut members: Vec<(Uuid, Vec<u64>)> = members.into_iter().collect();
-        members.sort_by_key(|(id, _)| *id);
-        members.dedup_by_key(|(id, _)| *id);
+        Self::with_zones(
+            members
+                .into_iter()
+                .map(|(id, tokens)| (id, String::new(), tokens)),
+            rf,
+        )
+    }
+
+    /// A ring of `(node, zone, tokens)`; an empty zone means "no zone".
+    pub fn with_zones(
+        members: impl IntoIterator<Item = (Uuid, String, Vec<u64>)>,
+        rf: usize,
+    ) -> Self {
+        let mut members: Vec<(Uuid, String, Vec<u64>)> = members.into_iter().collect();
+        members.sort_by_key(|(id, _, _)| *id);
+        members.dedup_by_key(|(id, _, _)| *id);
         let mut tokens = Vec::new();
-        for (i, (_, ts)) in members.iter().enumerate() {
+        for (i, (_, _, ts)) in members.iter().enumerate() {
             tokens.extend(ts.iter().map(|t| (*t, i as u32)));
         }
         // Equal tokens from two nodes are astronomically unlikely; the sort makes even that deterministic.
         tokens.sort_unstable();
         tokens.dedup_by_key(|(t, _)| *t);
+        let mut names: Vec<&str> = members.iter().map(|(_, z, _)| z.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        let zone_ids = members
+            .iter()
+            .map(|(_, z, _)| names.binary_search(&z.as_str()).unwrap() as u32)
+            .collect();
+        let zone_count = names.len();
         Ring {
             rf,
-            nodes: members.into_iter().map(|(id, _)| id).collect(),
+            zone_ids,
+            zone_count,
+            zones: members.iter().map(|(_, z, _)| z.clone()).collect(),
+            nodes: members.into_iter().map(|(id, _, _)| id).collect(),
             tokens,
         }
     }
@@ -67,25 +103,47 @@ impl Ring {
         self.tokens.is_empty()
     }
 
-    /// The replicas of `token`: the first N distinct nodes clockwise. The first is the primary.
+    /// The zone of `node` (empty: no zone, or not a member).
+    pub fn zone_of(&self, node: Uuid) -> &str {
+        self.nodes
+            .binary_search(&node)
+            .map_or("", |i| self.zones[i].as_str())
+    }
+
+    /// The replicas of `token`, the first being the primary: walking clockwise, first one node
+    /// per zone until N nodes or every zone holds a copy, then the next nodes not taken yet.
+    /// Without zones these are the first N distinct nodes clockwise.
     pub fn replicas(&self, token: u64) -> Vec<Uuid> {
         if self.tokens.is_empty() {
             return Vec::new();
         }
         let want = self.rf.min(self.nodes.len());
         let start = self.tokens.partition_point(|(t, _)| *t < token);
-        let mut out: Vec<Uuid> = Vec::with_capacity(want);
-        for i in 0..self.tokens.len() {
-            let (_, idx) = self.tokens[(start + i) % self.tokens.len()];
-            let node = self.nodes[idx as usize];
-            if !out.contains(&node) {
-                out.push(node);
-                if out.len() == want {
+        let walk = (0..self.tokens.len()).map(|i| self.tokens[(start + i) % self.tokens.len()].1);
+        let mut taken: Vec<u32> = Vec::with_capacity(want);
+        let mut zones_used: Vec<u32> = Vec::with_capacity(want);
+        let zones_wanted = want.min(self.zone_count);
+        for idx in walk.clone() {
+            let zone = self.zone_ids[idx as usize];
+            if !zones_used.contains(&zone) {
+                zones_used.push(zone);
+                taken.push(idx);
+                if zones_used.len() == zones_wanted {
                     break;
                 }
             }
         }
-        out
+        if taken.len() < want {
+            for idx in walk {
+                if !taken.contains(&idx) {
+                    taken.push(idx);
+                    if taken.len() == want {
+                        break;
+                    }
+                }
+            }
+        }
+        taken.into_iter().map(|i| self.nodes[i as usize]).collect()
     }
 
     pub fn replicas_for_key(&self, key: &[u8]) -> Vec<Uuid> {
@@ -232,6 +290,34 @@ mod tests {
         Ring::new(nodes.iter().map(|n| (*n, tokens_for(*n, vnodes))), rf)
     }
 
+    fn zoned(nodes: &[Uuid], zones: &[&str], rf: usize, vnodes: usize) -> Ring {
+        Ring::with_zones(
+            nodes
+                .iter()
+                .zip(zones)
+                .map(|(n, z)| (*n, z.to_string(), tokens_for(*n, vnodes))),
+            rf,
+        )
+    }
+
+    /// The placement before zones: the first `rf` distinct nodes clockwise.
+    fn first_distinct(nodes: &[Uuid], rf: usize, vnodes: usize, token: u64) -> Vec<Uuid> {
+        let mut all: Vec<(u64, Uuid)> = nodes
+            .iter()
+            .flat_map(|n| tokens_for(*n, vnodes).into_iter().map(move |t| (t, *n)))
+            .collect();
+        all.sort_unstable();
+        let start = all.partition_point(|(t, _)| *t < token);
+        let mut out = Vec::new();
+        for i in 0..all.len() {
+            let node = all[(start + i) % all.len()].1;
+            if !out.contains(&node) && out.len() < rf.min(nodes.len()) {
+                out.push(node);
+            }
+        }
+        out
+    }
+
     fn keys(n: usize) -> Vec<Vec<u8>> {
         (0..n)
             .map(|i| format!("random-key-{i}-{}", i.wrapping_mul(2654435761)).into_bytes())
@@ -363,6 +449,103 @@ mod tests {
             .sum();
         let share = r.primary_shares()[&nodes[0]];
         assert!(((mine as f64 / 2f64.powi(64) * 100.0) - share).abs() < 1e-6);
+    }
+
+    #[test]
+    fn copies_land_in_different_zones() {
+        let nodes = ids(6, 20);
+        let zones = ["a", "a", "b", "b", "c", "c"];
+        let r = zoned(&nodes, &zones, 3, 128);
+        let plain = ring(&nodes, 3, 128);
+        assert_eq!(r.zone_of(nodes[2]), "b");
+        assert_eq!(r.zone_of(Uuid::nil()), "");
+        let mut held: HashMap<Uuid, usize> = HashMap::new();
+        for k in keys(5_000) {
+            let reps = r.replicas_for_key(&k);
+            let mut zs: Vec<&str> = reps.iter().map(|n| r.zone_of(*n)).collect();
+            zs.sort_unstable();
+            assert_eq!(zs, ["a", "b", "c"], "{reps:?}");
+            assert_eq!(reps[0], plain.replicas_for_key(&k)[0], "the primary moved");
+            for n in reps {
+                *held.entry(n).or_default() += 1;
+            }
+        }
+        // Two nodes per zone: each holds about half of the keys.
+        for (n, c) in &held {
+            assert!((1_800..=3_200).contains(c), "{n} holds {c} of 5,000 keys");
+        }
+        assert_eq!(held.len(), 6);
+    }
+
+    #[test]
+    fn fewer_zones_than_copies_still_gives_n_nodes() {
+        let nodes = ids(4, 21);
+        for zones in [["a", "a", "b", "b"], ["a", "a", "a", "b"]] {
+            let r = zoned(&nodes, &zones, 3, 128);
+            for k in keys(2_000) {
+                let reps = r.replicas_for_key(&k);
+                assert_eq!(reps.len(), 3);
+                assert!(reps[0] != reps[1] && reps[1] != reps[2] && reps[0] != reps[2]);
+                let zs: Vec<&str> = reps.iter().map(|n| r.zone_of(*n)).collect();
+                assert!(zs.contains(&"a") && zs.contains(&"b"), "{zs:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn placement_without_zones_is_unchanged() {
+        for (seed, n) in [(30u128, 1u128), (31, 2), (32, 3), (33, 5), (34, 10)] {
+            let nodes = ids(n, seed);
+            let none = ring(&nodes, 3, 32);
+            let one_zone = zoned(&nodes, &vec!["a"; nodes.len()], 3, 32);
+            for k in keys(1_000) {
+                let t = tidedb_storage::token(&k);
+                let expected = first_distinct(&nodes, 3, 32, t);
+                assert_eq!(none.replicas(t), expected);
+                assert_eq!(one_zone.replicas(t), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn membership_changes_with_zones_replace_at_most_one_member() {
+        let ks = keys(1_000);
+        let mut checked = 0usize;
+        for seed in 0..60u128 {
+            let h = |x: u128| xxhash_rust::xxh3::xxh3_64(&(seed * 7919 + x).to_le_bytes());
+            let n = 3 + (h(1) % 10) as usize;
+            let zone_count = 1 + h(2) % 4;
+            let nodes = ids(n as u128 + 1, 200 + seed);
+            let zones: Vec<String> = (0..=n)
+                .map(|i| format!("z{}", h(10 + i as u128) % zone_count))
+                .collect();
+            let zs: Vec<&str> = zones.iter().map(String::as_str).collect();
+            let small = zoned(&nodes[..n], &zs[..n], 3, 16);
+            let large = zoned(&nodes, &zs, 3, 16);
+            // Adding nodes[n] (small -> large) and removing it (large -> small).
+            for (old, new) in [(&small, &large), (&large, &small)] {
+                let changed = nodes[n];
+                for k in &ks {
+                    let (a, b) = (old.replicas_for_key(k), new.replicas_for_key(k));
+                    if a == b {
+                        continue;
+                    }
+                    checked += 1;
+                    assert!(
+                        b.contains(&changed) || a.contains(&changed),
+                        "seed {seed}: a list changed without the added or removed node"
+                    );
+                    let gone = a.iter().filter(|x| !b.contains(x)).count();
+                    let came = b.iter().filter(|x| !a.contains(x)).count();
+                    assert!(
+                        gone <= 1 && came <= 1,
+                        "seed {seed}, {n} nodes in {zone_count} zones: {a:?} -> {b:?}"
+                    );
+                }
+            }
+        }
+        println!("{checked} changed replica lists checked over 120 membership changes");
+        assert!(checked > 10_000, "{checked}");
     }
 
     #[test]
