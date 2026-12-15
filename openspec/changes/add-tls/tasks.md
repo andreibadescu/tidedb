@@ -4,7 +4,7 @@
 
 - [x] 1.1 Add rustls, tokio-rustls (ring provider) and rcgen pinned with `=`, reqwest's `rustls-no-provider` feature; verify `scripts/dev --net ./check security` passes the dependency-age rule and the scans
 - [x] 1.2 Add the `tls` module (provider, PEM loading, server and client configs), the `--tls*` settings with validation, TLS in the serve loop with a handshake timeout and the handshake failure counter, and HTTPS in the peer transport; verify with unit tests and the startup error scenarios
-- [ ] 1.3 Add `tests/tls.rs` cluster tests: HTTPS client API, plain HTTP refused, untrusted certificate, TLS cluster, foreign CA, peer client without a certificate, wrong peer name, metrics; break the peer verifier once to confirm a test fails
+- [x] 1.3 Add `tests/tls.rs` cluster tests: HTTPS client API, plain HTTP refused, untrusted certificate, TLS cluster, foreign CA, peer client without a certificate, wrong peer name, metrics; break the peer verifier once to confirm a test fails
 
 ## 2. CLI
 
