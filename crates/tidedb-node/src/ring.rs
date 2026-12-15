@@ -9,12 +9,151 @@
 //! no copy yet, so the N copies land in different zones and losing one zone keeps a majority of
 //! every key's copies. Once every zone holds a copy, the walk takes the next nodes not taken
 //! yet. Nodes without a zone count as one zone, so a ring without zones places keys as before.
+//!
+//! With regions (data centres far apart, each with its own zones), every region holds its own
+//! number of copies, chosen by the same zone walk among that region's nodes only. So each
+//! region keeps a full set of copies, and a node joining one region never changes which nodes
+//! of another region hold a key. Nodes without a region count as one region, so a ring without
+//! regions places keys exactly as the zone walk does.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::str::FromStr;
 
+use serde::{Deserialize, Serialize};
 use tidedb_types::TokenRange;
 use uuid::Uuid;
 use xxhash_rust::xxh3::xxh3_64;
+
+/// The most copies of a key one region can hold.
+pub const MAX_COPIES: usize = 64;
+
+/// True for a valid zone or region name: at most 64 ASCII letters, digits, `-`, `_` and `.`.
+/// The empty name means "none".
+pub fn valid_location_name(name: &str) -> bool {
+    name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
+/// Where a node runs: a zone (rack, availability zone) inside a region. Empty: none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Location {
+    pub zone: String,
+    pub region: String,
+}
+
+impl Location {
+    pub fn new(region: impl Into<String>, zone: impl Into<String>) -> Self {
+        Location {
+            zone: zone.into(),
+            region: region.into(),
+        }
+    }
+
+    /// True when neither the zone nor the region is set.
+    pub fn is_empty(&self) -> bool {
+        self.zone.is_empty() && self.region.is_empty()
+    }
+}
+
+/// How many copies of each key the cluster keeps (`--replication-factor`).
+///
+/// A number gives every region that many copies; a cluster without regions is one region, so
+/// it is the plain replication factor. A list `REGION=N,...` gives each listed region its count
+/// and every other region none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Replication {
+    Each(usize),
+    /// Sorted by region name, so the text form is canonical.
+    PerRegion(BTreeMap<String, usize>),
+}
+
+impl Default for Replication {
+    fn default() -> Self {
+        Replication::Each(3)
+    }
+}
+
+impl Replication {
+    /// The number of copies `region` holds ("" is the region of nodes without one).
+    pub fn copies_in(&self, region: &str) -> usize {
+        match self {
+            Replication::Each(n) => *n,
+            Replication::PerRegion(list) => list.get(region).copied().unwrap_or(0),
+        }
+    }
+
+    /// The most copies any region holds.
+    pub fn max_copies(&self) -> usize {
+        match self {
+            Replication::Each(n) => *n,
+            Replication::PerRegion(list) => list.values().copied().max().unwrap_or(0),
+        }
+    }
+
+    /// The number for the replication factor field that 0.2 nodes read in a join request: the
+    /// number itself, or 0 for a list, so that a 0.2 seed refuses a node it cannot place.
+    pub fn legacy_factor(&self) -> usize {
+        match self {
+            Replication::Each(n) => *n,
+            Replication::PerRegion(_) => 0,
+        }
+    }
+
+    pub fn is_list(&self) -> bool {
+        matches!(self, Replication::PerRegion(_))
+    }
+}
+
+impl fmt::Display for Replication {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Replication::Each(n) => write!(f, "{n}"),
+            Replication::PerRegion(list) => {
+                for (i, (region, n)) in list.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(",")?;
+                    }
+                    write!(f, "{region}={n}")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl FromStr for Replication {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        let count = |v: &str| match v.parse::<usize>() {
+            Ok(n) if (1..=MAX_COPIES).contains(&n) => Ok(n),
+            _ => Err(format!(
+                "expected a number of copies from 1 to {MAX_COPIES}, got {v:?}"
+            )),
+        };
+        if !s.contains('=') {
+            return count(s).map(Replication::Each);
+        }
+        let mut list = BTreeMap::new();
+        for part in s.split(',') {
+            let (region, n) = part
+                .split_once('=')
+                .ok_or_else(|| format!("expected REGION=N, got {part:?}"))?;
+            if region.is_empty() || !valid_location_name(region) {
+                return Err(format!(
+                    "invalid region {region:?}: expected 1 to 64 ASCII letters, digits, '-', '_' and '.'"
+                ));
+            }
+            if list.insert(region.to_string(), count(n)?).is_some() {
+                return Err(format!("region {region:?} is listed twice"));
+            }
+        }
+        Ok(Replication::PerRegion(list))
+    }
+}
 
 /// The ring positions of a node. Derived from its ID, so they are stable across restarts.
 pub fn tokens_for(node: Uuid, vnodes: usize) -> Vec<u64> {
@@ -28,23 +167,33 @@ pub fn tokens_for(node: Uuid, vnodes: usize) -> Vec<u64> {
         .collect()
 }
 
+/// What the walk takes in one region: its copies (at most its node count), and how many of
+/// them go to different zones in the first pass (at most its zone count).
+#[derive(Debug, Clone, Default)]
+struct RegionPlan {
+    copies: usize,
+    zones: usize,
+}
+
 /// An immutable snapshot of the ring. Rebuilt whenever membership changes.
 #[derive(Debug, Clone, Default)]
 pub struct Ring {
-    rf: usize,
+    replication: Replication,
     nodes: Vec<Uuid>,
-    /// Each node's zone, by index into `nodes` (empty: no zone).
-    zones: Vec<String>,
-    /// Each node's zone as a small number, by index into `nodes`.
+    /// Each node's location, by index into `nodes`.
+    locations: Vec<Location>,
+    /// Each node's region as a small number (an index into `plan`), by index into `nodes`.
+    region_ids: Vec<u32>,
+    /// Each node's (region, zone) pair as a small number, by index into `nodes`.
     zone_ids: Vec<u32>,
-    /// Number of distinct zones (nodes without a zone count as one).
-    zone_count: usize,
+    /// What the walk takes in each region, by region number.
+    plan: Vec<RegionPlan>,
     /// `(token, index into nodes)`, sorted.
     tokens: Vec<(u64, u32)>,
 }
 
 impl Ring {
-    /// A ring whose members have no zone.
+    /// A ring whose members have no zone and no region.
     pub fn new(members: impl IntoIterator<Item = (Uuid, Vec<u64>)>, rf: usize) -> Self {
         Self::with_zones(
             members
@@ -54,12 +203,25 @@ impl Ring {
         )
     }
 
-    /// A ring of `(node, zone, tokens)`; an empty zone means "no zone".
+    /// A ring of `(node, zone, tokens)` without regions; an empty zone means "no zone".
     pub fn with_zones(
         members: impl IntoIterator<Item = (Uuid, String, Vec<u64>)>,
         rf: usize,
     ) -> Self {
-        let mut members: Vec<(Uuid, String, Vec<u64>)> = members.into_iter().collect();
+        Self::with_locations(
+            members
+                .into_iter()
+                .map(|(id, zone, tokens)| (id, Location::new("", zone), tokens)),
+            Replication::Each(rf),
+        )
+    }
+
+    /// A ring of `(node, location, tokens)`.
+    pub fn with_locations(
+        members: impl IntoIterator<Item = (Uuid, Location, Vec<u64>)>,
+        replication: Replication,
+    ) -> Self {
+        let mut members: Vec<(Uuid, Location, Vec<u64>)> = members.into_iter().collect();
         members.sort_by_key(|(id, _, _)| *id);
         members.dedup_by_key(|(id, _, _)| *id);
         let mut tokens = Vec::new();
@@ -69,26 +231,53 @@ impl Ring {
         // Equal tokens from two nodes are astronomically unlikely; the sort makes even that deterministic.
         tokens.sort_unstable();
         tokens.dedup_by_key(|(t, _)| *t);
-        let mut names: Vec<&str> = members.iter().map(|(_, z, _)| z.as_str()).collect();
-        names.sort_unstable();
-        names.dedup();
+        let mut regions: Vec<&str> = members.iter().map(|(_, l, _)| l.region.as_str()).collect();
+        regions.sort_unstable();
+        regions.dedup();
+        let mut zones: Vec<(&str, &str)> = members
+            .iter()
+            .map(|(_, l, _)| (l.region.as_str(), l.zone.as_str()))
+            .collect();
+        zones.sort_unstable();
+        zones.dedup();
+        let region_ids: Vec<u32> = members
+            .iter()
+            .map(|(_, l, _)| regions.binary_search(&l.region.as_str()).unwrap() as u32)
+            .collect();
         let zone_ids = members
             .iter()
-            .map(|(_, z, _)| names.binary_search(&z.as_str()).unwrap() as u32)
+            .map(|(_, l, _)| {
+                zones
+                    .binary_search(&(l.region.as_str(), l.zone.as_str()))
+                    .unwrap() as u32
+            })
             .collect();
-        let zone_count = names.len();
+        let plan = regions
+            .iter()
+            .enumerate()
+            .map(|(r, name)| {
+                let nodes = region_ids.iter().filter(|id| **id == r as u32).count();
+                let zone_count = zones.iter().filter(|(region, _)| region == name).count();
+                let copies = replication.copies_in(name).min(nodes);
+                RegionPlan {
+                    copies,
+                    zones: copies.min(zone_count),
+                }
+            })
+            .collect();
         Ring {
-            rf,
+            replication,
+            region_ids,
             zone_ids,
-            zone_count,
-            zones: members.iter().map(|(_, z, _)| z.clone()).collect(),
+            plan,
+            locations: members.iter().map(|(_, l, _)| l.clone()).collect(),
             nodes: members.into_iter().map(|(id, _, _)| id).collect(),
             tokens,
         }
     }
 
-    pub fn replication_factor(&self) -> usize {
-        self.rf
+    pub fn replication(&self) -> &Replication {
+        &self.replication
     }
 
     pub fn nodes(&self) -> &[Uuid] {
@@ -103,47 +292,78 @@ impl Ring {
         self.tokens.is_empty()
     }
 
-    /// The zone of `node` (empty: no zone, or not a member).
-    pub fn zone_of(&self, node: Uuid) -> &str {
+    fn location(&self, node: Uuid) -> Option<&Location> {
         self.nodes
             .binary_search(&node)
-            .map_or("", |i| self.zones[i].as_str())
+            .ok()
+            .map(|i| &self.locations[i])
     }
 
-    /// The replicas of `token`, the first being the primary: walking clockwise, first one node
-    /// per zone until N nodes or every zone holds a copy, then the next nodes not taken yet.
-    /// Without zones these are the first N distinct nodes clockwise.
+    /// The zone of `node` (empty: no zone, or not a member).
+    pub fn zone_of(&self, node: Uuid) -> &str {
+        self.location(node).map_or("", |l| l.zone.as_str())
+    }
+
+    /// The region of `node` (empty: no region, or not a member).
+    pub fn region_of(&self, node: Uuid) -> &str {
+        self.location(node).map_or("", |l| l.region.as_str())
+    }
+
+    /// The replicas of `token`, the first being the primary. In each region that holds copies,
+    /// walking clockwise over that region's nodes only: first one node per zone until the
+    /// region's copies are taken or every zone of the region holds one, then the next nodes not
+    /// taken yet. The regions come in the order the walk reached their first copy. Without
+    /// zones and regions these are the first N distinct nodes clockwise.
     pub fn replicas(&self, token: u64) -> Vec<Uuid> {
         if self.tokens.is_empty() {
             return Vec::new();
         }
-        let want = self.rf.min(self.nodes.len());
         let start = self.tokens.partition_point(|(t, _)| *t < token);
-        let walk = (0..self.tokens.len()).map(|i| self.tokens[(start + i) % self.tokens.len()].1);
-        let mut taken: Vec<u32> = Vec::with_capacity(want);
-        let mut zones_used: Vec<u32> = Vec::with_capacity(want);
-        let zones_wanted = want.min(self.zone_count);
-        for idx in walk.clone() {
-            let zone = self.zone_ids[idx as usize];
-            if !zones_used.contains(&zone) {
-                zones_used.push(zone);
-                taken.push(idx);
-                if zones_used.len() == zones_wanted {
-                    break;
-                }
+        let len = self.tokens.len();
+        let walk = (0..len).map(|i| self.tokens[(start + i) % len].1);
+        let mut lists: Vec<(usize, Vec<u32>)> = Vec::with_capacity(self.plan.len());
+        for (region, plan) in self.plan.iter().enumerate() {
+            if plan.copies == 0 {
+                continue;
             }
-        }
-        if taken.len() < want {
-            for idx in walk {
-                if !taken.contains(&idx) {
+            let region = region as u32;
+            let mut first = usize::MAX;
+            let mut taken: Vec<u32> = Vec::with_capacity(plan.copies);
+            let mut zones_used: Vec<u32> = Vec::with_capacity(plan.zones);
+            for (step, idx) in walk.clone().enumerate() {
+                if self.region_ids[idx as usize] != region {
+                    continue;
+                }
+                let zone = self.zone_ids[idx as usize];
+                if !zones_used.contains(&zone) {
+                    if taken.is_empty() {
+                        first = step;
+                    }
+                    zones_used.push(zone);
                     taken.push(idx);
-                    if taken.len() == want {
+                    if zones_used.len() == plan.zones {
                         break;
                     }
                 }
             }
+            if taken.len() < plan.copies {
+                for idx in walk.clone() {
+                    if self.region_ids[idx as usize] == region && !taken.contains(&idx) {
+                        taken.push(idx);
+                        if taken.len() == plan.copies {
+                            break;
+                        }
+                    }
+                }
+            }
+            lists.push((first, taken));
         }
-        taken.into_iter().map(|i| self.nodes[i as usize]).collect()
+        lists.sort_unstable_by_key(|(first, _)| *first);
+        lists
+            .into_iter()
+            .flat_map(|(_, taken)| taken)
+            .map(|i| self.nodes[i as usize])
+            .collect()
     }
 
     pub fn replicas_for_key(&self, key: &[u8]) -> Vec<Uuid> {
@@ -581,5 +801,290 @@ mod tests {
                 assert_eq!(gained.iter().any(|r| r.contains(t)), expected);
             }
         }
+    }
+
+    fn located(nodes: &[Uuid], places: &[(&str, &str)], replication: &str, vnodes: usize) -> Ring {
+        Ring::with_locations(
+            nodes.iter().zip(places).map(|(n, (region, zone))| {
+                (*n, Location::new(*region, *zone), tokens_for(*n, vnodes))
+            }),
+            replication.parse().unwrap(),
+        )
+    }
+
+    /// The zone walk written out on its own: one node per zone first, then the rest, in ring
+    /// order, among `nodes` only.
+    fn zone_walk(
+        nodes: &[Uuid],
+        zones: &[&str],
+        rf: usize,
+        vnodes: usize,
+        token: u64,
+    ) -> Vec<Uuid> {
+        let mut all: Vec<(u64, usize)> = nodes
+            .iter()
+            .enumerate()
+            .flat_map(|(i, n)| tokens_for(*n, vnodes).into_iter().map(move |t| (t, i)))
+            .collect();
+        all.sort_unstable();
+        let start = all.partition_point(|(t, _)| *t < token);
+        let order: Vec<usize> = (0..all.len())
+            .map(|i| all[(start + i) % all.len()].1)
+            .collect();
+        let want = rf.min(nodes.len());
+        let mut distinct_zones: Vec<&str> = zones.to_vec();
+        distinct_zones.sort_unstable();
+        distinct_zones.dedup();
+        let mut out: Vec<usize> = Vec::new();
+        let mut seen: Vec<&str> = Vec::new();
+        for &i in &order {
+            if seen.len() < want.min(distinct_zones.len()) && !seen.contains(&zones[i]) {
+                seen.push(zones[i]);
+                out.push(i);
+            }
+        }
+        for &i in &order {
+            if out.len() < want && !out.contains(&i) {
+                out.push(i);
+            }
+        }
+        out.into_iter().map(|i| nodes[i]).collect()
+    }
+
+    #[test]
+    fn replication_settings_parse_and_print() {
+        assert_eq!("3".parse(), Ok(Replication::Each(3)));
+        assert_eq!("64".parse(), Ok(Replication::Each(64)));
+        let list: Replication = "us-east=2,eu-west=3".parse().unwrap();
+        assert_eq!(list.to_string(), "eu-west=3,us-east=2");
+        assert_eq!(
+            (
+                list.copies_in("eu-west"),
+                list.copies_in("us-east"),
+                list.copies_in("ap")
+            ),
+            (3, 2, 0)
+        );
+        assert_eq!(
+            (list.max_copies(), list.legacy_factor(), list.is_list()),
+            (3, 0, true)
+        );
+        assert_eq!(
+            (
+                Replication::Each(2).copies_in("any"),
+                Replication::Each(2).legacy_factor()
+            ),
+            (2, 2)
+        );
+        for bad in [
+            "0",
+            "65",
+            "",
+            "two",
+            "eu=0",
+            "eu=2,eu=3",
+            "=2",
+            "eu=two",
+            "eu=2,",
+            "eu west=2",
+            "eu=2;us=1",
+        ] {
+            assert!(bad.parse::<Replication>().is_err(), "{bad:?} was accepted");
+        }
+        let err = "eu=2,eu=3".parse::<Replication>().unwrap_err();
+        assert!(err.contains("twice"), "{err}");
+    }
+
+    #[test]
+    fn copies_per_region() {
+        let nodes = ids(7, 40);
+        let places = [
+            ("eu", "a"),
+            ("eu", "a"),
+            ("eu", "b"),
+            ("eu", "c"),
+            ("us", "a"),
+            ("us", "b"),
+            ("us", "b"),
+        ];
+        let r = located(&nodes, &places, "eu=3,us=2", 64);
+        let plain = ring(&nodes, 3, 64);
+        assert_eq!(
+            (
+                r.region_of(nodes[4]),
+                r.zone_of(nodes[4]),
+                r.region_of(Uuid::nil())
+            ),
+            ("us", "a", "")
+        );
+        for k in keys(3_000) {
+            let reps = r.replicas_for_key(&k);
+            assert_eq!(reps.len(), 5, "{reps:?}");
+            let mut eu: Vec<&str> = reps
+                .iter()
+                .filter(|n| r.region_of(**n) == "eu")
+                .map(|n| r.zone_of(*n))
+                .collect();
+            let mut us: Vec<&str> = reps
+                .iter()
+                .filter(|n| r.region_of(**n) == "us")
+                .map(|n| r.zone_of(*n))
+                .collect();
+            eu.sort_unstable();
+            us.sort_unstable();
+            assert_eq!((eu, us), (vec!["a", "b", "c"], vec!["a", "b"]), "{reps:?}");
+            assert_eq!(reps[0], plain.replicas_for_key(&k)[0], "the primary moved");
+            // Each region's copies come together, in the order its own walk took them.
+            let regions: Vec<&str> = reps.iter().map(|n| r.region_of(*n)).collect();
+            assert!(
+                regions == ["eu", "eu", "eu", "us", "us"]
+                    || regions == ["us", "us", "eu", "eu", "eu"],
+                "{regions:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn same_number_of_copies_in_each_region() {
+        let nodes = ids(6, 41);
+        let places = [
+            ("eu", ""),
+            ("eu", ""),
+            ("eu", ""),
+            ("us", ""),
+            ("us", ""),
+            ("us", ""),
+        ];
+        let each = located(&nodes, &places, "2", 64);
+        let places = [
+            ("eu", ""),
+            ("eu", ""),
+            ("eu", ""),
+            ("ap", ""),
+            ("ap", ""),
+            ("ap", ""),
+        ];
+        let only_eu = located(&nodes, &places, "eu=2", 64);
+        for k in keys(2_000) {
+            let reps = each.replicas_for_key(&k);
+            let eu = reps.iter().filter(|n| each.region_of(**n) == "eu").count();
+            assert_eq!((reps.len(), eu), (4, 2), "{reps:?}");
+            let reps = only_eu.replicas_for_key(&k);
+            assert_eq!(reps.len(), 2, "{reps:?}");
+            assert!(
+                reps.iter().all(|n| only_eu.region_of(*n) == "eu"),
+                "{reps:?}"
+            );
+        }
+        // A region with fewer nodes than its copies gives every node a copy.
+        let small = located(
+            &nodes[..4],
+            &[("eu", ""), ("eu", ""), ("eu", ""), ("us", "")],
+            "eu=2,us=3",
+            64,
+        );
+        for k in keys(200) {
+            assert!(small.replicas_for_key(&k).contains(&nodes[3]));
+            assert_eq!(small.replicas_for_key(&k).len(), 3);
+        }
+    }
+
+    #[test]
+    fn placement_without_regions_is_unchanged() {
+        for (seed, zones) in [
+            (50u128, vec!["a"]),
+            (51, vec!["a", "b"]),
+            (52, vec!["a", "a", "b"]),
+            (53, vec!["a", "b", "c", "a", "b", "c"]),
+            (54, vec!["a", "a", "a", "b", "c", "", "", "d", "b", "c"]),
+        ] {
+            let nodes = ids(zones.len() as u128, seed);
+            let no_region = zoned(&nodes, &zones, 3, 32);
+            let places: Vec<(&str, &str)> = zones.iter().map(|z| ("eu", *z)).collect();
+            let one_region = located(&nodes, &places, "3", 32);
+            let one_listed = located(&nodes, &places, "eu=3", 32);
+            for k in keys(1_000) {
+                let t = tidedb_storage::token(&k);
+                let expected = zone_walk(&nodes, &zones, 3, 32, t);
+                assert_eq!(no_region.replicas(t), expected);
+                assert_eq!(one_region.replicas(t), expected);
+                assert_eq!(one_listed.replicas(t), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn membership_changes_with_regions_replace_at_most_one_member() {
+        let ks = keys(500);
+        let mut checked = 0usize;
+        for seed in 0..60u128 {
+            let h = |x: u128| xxhash_rust::xxh3::xxh3_64(&(seed * 104_729 + x).to_le_bytes());
+            let n = 3 + (h(1) % 11) as usize;
+            let region_count = 1 + h(2) % 3;
+            let nodes = ids(n as u128 + 1, 300 + seed);
+            let places: Vec<(String, String)> = (0..=n)
+                .map(|i| {
+                    let region = h(10 + i as u128) % region_count;
+                    let zone = h(100 + i as u128) % (1 + h(1000 + region as u128) % 3);
+                    (format!("r{region}"), format!("z{zone}"))
+                })
+                .collect();
+            let replication = if h(3) % 2 == 0 {
+                format!("{}", 1 + h(4) % 3)
+            } else {
+                (0..region_count)
+                    .map(|r| format!("r{r}={}", 1 + h(20 + r as u128) % 3))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
+            let ps: Vec<(&str, &str)> = places
+                .iter()
+                .map(|(r, z)| (r.as_str(), z.as_str()))
+                .collect();
+            let small = located(&nodes[..n], &ps[..n], &replication, 16);
+            let large = located(&nodes, &ps, &replication, 16);
+            let changed = nodes[n];
+            let changed_region = ps[n].0;
+            for (old, new) in [(&small, &large), (&large, &small)] {
+                for k in &ks {
+                    let (a, b) = (old.replicas_for_key(k), new.replicas_for_key(k));
+                    let others = |l: &[Uuid]| {
+                        let mut o: Vec<Uuid> = l
+                            .iter()
+                            .copied()
+                            .filter(|x| large.region_of(*x) != changed_region)
+                            .collect();
+                        o.sort();
+                        o
+                    };
+                    assert_eq!(
+                        others(&a),
+                        others(&b),
+                        "seed {seed}: another region's list changed"
+                    );
+                    if a == b {
+                        continue;
+                    }
+                    let gone = a.iter().filter(|x| !b.contains(x)).count();
+                    let came = b.iter().filter(|x| !a.contains(x)).count();
+                    if gone == 0 && came == 0 {
+                        continue; // Only the order of the regions changed.
+                    }
+                    checked += 1;
+                    assert!(
+                        b.contains(&changed) || a.contains(&changed),
+                        "seed {seed}: a list changed without the added or removed node"
+                    );
+                    assert!(
+                        gone <= 1 && came <= 1,
+                        "seed {seed}, {n} nodes, replication {replication}: {a:?} -> {b:?}"
+                    );
+                }
+            }
+        }
+        println!(
+            "{checked} changed replica lists checked over 120 membership changes with regions"
+        );
+        assert!(checked > 5_000, "{checked}");
     }
 }
