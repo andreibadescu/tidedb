@@ -168,8 +168,8 @@ node) and `k8s-openapi` 0.29.0 with the Kubernetes 1.33 API types, the oldest th
 supports, which work against newer API servers (kind runs 1.37). `kube` is the standard Rust
 Kubernetes client: it handles in-cluster configuration, the rotating service account token,
 watches that reconnect, and the controller loop with error backoff. Writing that by hand would
-be less code to compile but more code to get right. The cost is about 60 more crates in
-`Cargo.lock` and a longer clean build; every new crate goes through the 7-day age rule and the
+be less code to compile but more code to get right. The cost is 78 more crates in `Cargo.lock`
+(one, `ahash`, pinned back a version for the 7-day rule) and a longer clean build; every new crate goes through the 7-day age rule and the
 Trivy scan.
 
 The binary ships in the existing image (`/usr/local/bin/tidedb-operator`): one image to build,
