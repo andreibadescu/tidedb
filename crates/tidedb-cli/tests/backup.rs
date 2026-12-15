@@ -615,6 +615,9 @@ struct S3State {
     /// Requests whose signature did not verify, or that carried the TideDB token.
     rejected: Vec<String>,
     requests: usize,
+    /// If set, a `GET` of any other key answers these bytes, signed or not (a store that
+    /// would hand out whatever a crafted `backup.json` asks for).
+    answer_any: Option<Vec<u8>>,
 }
 
 /// Checks an AWS Signature Version 4 the way a server does, written independently of the
@@ -703,6 +706,13 @@ async fn s3_server() -> (String, Arc<Mutex<S3State>>) {
                         .push(format!("{method} {path}: carried the TideDB token"));
                     return (StatusCode::FORBIDDEN, Vec::new());
                 }
+                let key = path.trim_start_matches('/').to_string();
+                if method == Method::GET
+                    && !s.objects.contains_key(&key)
+                    && let Some(data) = &s.answer_any
+                {
+                    return (StatusCode::OK, data.clone());
+                }
                 if let Err(e) = check_signature(
                     method.as_str(),
                     &path,
@@ -716,7 +726,6 @@ async fn s3_server() -> (String, Arc<Mutex<S3State>>) {
                     );
                     return (StatusCode::FORBIDDEN, xml.into_bytes());
                 }
-                let key = path.trim_start_matches('/').to_string();
                 match method {
                     Method::PUT => {
                         s.objects.insert(key.clone(), body.to_vec());
@@ -827,4 +836,338 @@ async fn cluster_snapshot_to_object_storage() {
         );
     }
     target.shutdown().await;
+}
+
+// --- Crafted backup.json -------------------------------------------------------------------
+
+/// No node listens here: a restore that is refused before loading never connects.
+const NO_NODE: &str = "http://127.0.0.1:1";
+const NODE_ID: &str = "0b6d3f1e-8c2a-4f5e-9d71-2a4c6e8f0a1b";
+
+/// A `backup.json` with one node and the given files, each claimed to be empty.
+fn crafted_backup(node_id: &str, paths: &[&str]) -> Vec<u8> {
+    let files: Vec<serde_json::Value> = paths
+        .iter()
+        .map(|p| serde_json::json!({ "path": p, "bytes": 0, "sha256": "0".repeat(64) }))
+        .collect();
+    serde_json::to_vec(&serde_json::json!({
+        "format": 1,
+        "name": "b1",
+        "created_ms": 0,
+        "cluster": "tidedb",
+        "replication_factor": 1,
+        "tidedb_version": "test",
+        "nodes": [{ "node_id": node_id, "address": "127.0.0.1:7070", "files": files }],
+    }))
+    .unwrap()
+}
+
+/// Every entry of `dir`, recursively, relative to it.
+fn tree(dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            out.push(p.strip_prefix(dir).unwrap().display().to_string());
+            if p.is_dir() && !p.is_symlink() {
+                todo.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[tokio::test]
+async fn crafted_backup_json_is_refused_in_a_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    // A file next to the backup that the restore must never read; its SHA-256 would show in a
+    // "does not match" error.
+    let victim = tmp.path().join("victim");
+    std::fs::create_dir(&victim).unwrap();
+    std::fs::write(victim.join("MANIFEST"), b"not part of the backup").unwrap();
+    let secret = sha256_hex(b"not part of the backup");
+    let backup = tmp.path().join("backup");
+    std::fs::create_dir_all(backup.join(NODE_ID)).unwrap();
+    let abs_node = victim.display().to_string();
+    let abs_file = victim.join("MANIFEST").display().to_string();
+    let cases: Vec<(&str, Vec<&str>)> = vec![
+        ("../victim", vec!["MANIFEST"]),
+        (abs_node.as_str(), vec!["MANIFEST"]),
+        ("x/../../victim", vec!["MANIFEST"]),
+        (".", vec!["victim/MANIFEST"]),
+        ("..", vec!["victim/MANIFEST"]),
+        ("node-1", vec!["MANIFEST"]),
+        (NODE_ID, vec!["../../victim/MANIFEST", "MANIFEST"]),
+        (NODE_ID, vec![abs_file.as_str(), "MANIFEST"]),
+        (NODE_ID, vec!["sst/../../../victim/MANIFEST", "MANIFEST"]),
+        (NODE_ID, vec!["sst/sub/000001.sst", "MANIFEST"]),
+        (NODE_ID, vec!["sst//000001.sst", "MANIFEST"]),
+    ];
+    for (node_id, paths) in &cases {
+        std::fs::write(backup.join("backup.json"), crafted_backup(node_id, paths)).unwrap();
+        let out = tidedb(
+            NO_NODE,
+            &["restore", "--from", backup.to_str().unwrap()],
+            &[],
+        )
+        .await;
+        assert_eq!(out.code, 1, "{node_id:?} {paths:?}: {}", out.stdout);
+        assert!(
+            !out.stderr.contains(&secret),
+            "{node_id:?} {paths:?}: the digest of a file outside the backup: {}",
+            out.stderr
+        );
+        assert!(out.stdout.is_empty(), "{}", out.stdout);
+        assert!(
+            out.stderr
+                .contains("is not a valid backup; nothing was read or loaded")
+                && (out.stderr.contains("invalid node ID") || out.stderr.contains("invalid file")),
+            "{node_id:?} {paths:?}: {}",
+            out.stderr
+        );
+    }
+
+    // Valid names, but the node's directory is a link to the other directory: refused by
+    // the containment check, again without reading the file.
+    let linked = "ffffffff-0000-4000-8000-000000000000";
+    std::os::unix::fs::symlink(&victim, backup.join(linked)).unwrap();
+    std::fs::write(
+        backup.join("backup.json"),
+        crafted_backup(linked, &["MANIFEST"]),
+    )
+    .unwrap();
+    let out = tidedb(
+        NO_NODE,
+        &["restore", "--from", backup.to_str().unwrap()],
+        &[],
+    )
+    .await;
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    assert!(
+        out.stderr
+            .contains("is not a file inside the backup directory"),
+        "{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains(&secret), "{}", out.stderr);
+    assert_eq!(
+        std::fs::read(victim.join("MANIFEST")).unwrap(),
+        b"not part of the backup"
+    );
+}
+
+#[tokio::test]
+async fn crafted_backup_json_is_refused_from_object_storage() {
+    let (endpoint, s3) = s3_server().await;
+    // The store hands out bytes for any key, so nothing but the CLI's own check stands
+    // between a crafted name and a file written outside the work directory.
+    s3.lock().unwrap().answer_any = Some(b"object bytes".to_vec());
+    let env = [
+        ("AWS_ACCESS_KEY_ID", ACCESS_KEY),
+        ("AWS_SECRET_ACCESS_KEY", SECRET_KEY),
+        ("TIDEDB_S3_ENDPOINT", endpoint.as_str()),
+    ];
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    let abs = tmp.path().join("abs").display().to_string();
+    let abs_file = tmp.path().join("abs-file").display().to_string();
+    // Seen from <work>/tidedb-restore-.../, `../../x` is <tmp>/x.
+    let cases: Vec<(&str, Vec<&str>)> = vec![
+        ("../../escaped", vec!["MANIFEST"]),
+        (abs.as_str(), vec!["MANIFEST"]),
+        ("x/../../../escaped", vec!["MANIFEST"]),
+        ("..", vec!["../escaped"]),
+        ("node-1", vec!["MANIFEST"]),
+        (NODE_ID, vec!["../../../escaped", "MANIFEST"]),
+        (NODE_ID, vec![abs_file.as_str(), "MANIFEST"]),
+        (NODE_ID, vec!["sst/../../../../escaped", "MANIFEST"]),
+        (NODE_ID, vec!["sst/sub/000001.sst", "MANIFEST"]),
+    ];
+    for (node_id, paths) in &cases {
+        let before = {
+            let mut s = s3.lock().unwrap();
+            s.objects.insert(
+                "backups/b1/backup.json".into(),
+                crafted_backup(node_id, paths),
+            );
+            s.requests
+        };
+        let out = tidedb(
+            NO_NODE,
+            &[
+                "restore",
+                "--from",
+                "s3://backups/b1",
+                "--work-dir",
+                work.to_str().unwrap(),
+            ],
+            &env,
+        )
+        .await;
+        assert_eq!(out.code, 1, "{node_id:?} {paths:?}: {}", out.stdout);
+        assert_eq!(
+            tree(tmp.path()),
+            vec!["work".to_string()],
+            "{node_id:?} {paths:?}: no file or directory was created ({})",
+            out.stderr
+        );
+        assert_eq!(
+            s3.lock().unwrap().requests - before,
+            1,
+            "{node_id:?} {paths:?}: only backup.json was fetched ({})",
+            out.stderr
+        );
+        assert!(
+            out.stderr
+                .contains("is not a valid backup; nothing was read or loaded")
+                && (out.stderr.contains("invalid node ID") || out.stderr.contains("invalid file")),
+            "{node_id:?} {paths:?}: {}",
+            out.stderr
+        );
+    }
+    assert!(s3.lock().unwrap().rejected.is_empty());
+}
+
+#[tokio::test]
+async fn sstable_missing_from_backup_json_is_refused() {
+    let source = Cluster::start(1).await;
+    write_data(&source, None).await;
+    let dir = tempfile::tempdir().unwrap();
+    let backup = snapshot_to(&source, dir.path(), "b1").await;
+    source.shutdown().await;
+    // Drop one SSTable from backup.json: its file is still there and the MANIFEST names it,
+    // but no SHA-256 vouches for it.
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(backup.join("backup.json")).unwrap()).unwrap();
+    let files = json["nodes"][0]["files"].as_array_mut().unwrap();
+    assert!(files.len() >= 2, "{files:?}");
+    let dropped = files.pop().unwrap()["path"].as_str().unwrap().to_string();
+    std::fs::write(
+        backup.join("backup.json"),
+        serde_json::to_vec(&json).unwrap(),
+    )
+    .unwrap();
+    let out = tidedb(
+        NO_NODE,
+        &["restore", "--from", backup.to_str().unwrap()],
+        &[],
+    )
+    .await;
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    assert!(
+        out.stderr.contains(&format!(
+            "names {dropped}, which backup.json does not list; nothing was loaded"
+        )),
+        "{}",
+        out.stderr
+    );
+}
+
+/// A node that answers the cluster status, snapshot and download requests with the given
+/// node ID and file list, and any file with the same bytes.
+async fn fake_node(node_id: &'static str, files: &'static [&'static str]) -> String {
+    use axum::http::{Method, StatusCode, Uri};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let address = addr.clone();
+    let app = axum::Router::new().fallback(move |method: Method, uri: Uri| {
+        let address = address.clone();
+        async move {
+            let info = serde_json::json!({
+                "node_id": node_id,
+                "name": "b1",
+                "created_ms": 0,
+                "files": files.iter().map(|p| serde_json::json!({ "path": p, "bytes": 5 })).collect::<Vec<_>>(),
+            });
+            let body = match (method, uri.path()) {
+                (Method::GET, "/v1/cluster") => serde_json::json!({
+                    "cluster_name": "tidedb",
+                    "replication_factor": 1,
+                    "vnodes": 8,
+                    "node_id": node_id,
+                    "members": [{
+                        "node_id": node_id,
+                        "address": address,
+                        "peer_address": address,
+                        "status": "up",
+                        "generation": 1,
+                        "positions": 8,
+                        "ring_share": 100.0,
+                    }],
+                })
+                .to_string(),
+                (Method::POST, "/v1/admin/snapshots") => info.to_string(),
+                (Method::DELETE, _) => "{}".to_string(),
+                _ => "bytes".to_string(),
+            };
+            (StatusCode::OK, body)
+        }
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn snapshot_refuses_crafted_names_from_a_node() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("backups");
+    // Seen from <dest>/b1/, `../../x` is <tmp>/x.
+    let node = fake_node("../../escaped", &["MANIFEST"]).await;
+    let out = tidedb(
+        &node,
+        &[
+            "cluster",
+            "snapshot",
+            "--to",
+            dest.to_str().unwrap(),
+            "--name",
+            "b1",
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!(
+        tree(tmp.path()),
+        Vec::<String>::new(),
+        "nothing was written: {}{}",
+        out.stdout,
+        out.stderr
+    );
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    assert!(
+        out.stderr.contains("invalid node ID \"../../escaped\""),
+        "{}",
+        out.stderr
+    );
+
+    let node = fake_node(NODE_ID, &["MANIFEST", "../../../escaped"]).await;
+    let out = tidedb(
+        &node,
+        &[
+            "cluster",
+            "snapshot",
+            "--to",
+            dest.to_str().unwrap(),
+            "--name",
+            "b1",
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!(
+        tree(tmp.path()),
+        vec!["backups".to_string(), "backups/b1".to_string()],
+        "only the claimed, empty backup directory: {}{}",
+        out.stdout,
+        out.stderr
+    );
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    assert!(
+        out.stderr.contains("invalid file \"../../../escaped\""),
+        "{}",
+        out.stderr
+    );
 }

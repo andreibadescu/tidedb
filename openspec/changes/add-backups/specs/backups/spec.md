@@ -57,18 +57,25 @@ acknowledged before the command started SHALL be in the backup.
 
 ### Requirement: Cluster snapshot safety
 The cluster snapshot SHALL refuse to start unless every member that has not left is `up`, and
-SHALL refuse a NAME that already exists in DEST. It SHALL delete the node snapshots afterwards,
-also when it failed, unless `--keep` is given.
+SHALL refuse a NAME that already exists in DEST (in object storage: whose `NAME/backup.json`
+exists). It SHALL delete the node snapshots afterwards, also when it failed, unless `--keep` is
+given. Node IDs and file paths reported by the nodes SHALL be checked (a node ID is a UUID; a
+file is `MANIFEST` or `sst/<digits>.sst`) before any file is written for them.
 
 #### Scenario: Cluster snapshot refuses a down node
 - **WHEN** one node of a three-node cluster is down and `tidedb cluster snapshot --to DIR` runs
 - **THEN** it exits 1 naming the down node, no node has a snapshot and nothing is written to DIR
 
+#### Scenario: Snapshot refuses crafted names from a node
+- **WHEN** a node reports the node ID `../../escaped`, or a snapshot file `../../../escaped`, to `tidedb cluster snapshot --to DIR`
+- **THEN** it exits 1 naming the invalid node ID or file, and nothing is written outside `DIR/NAME`
+
 ### Requirement: Object storage
 DEST and SRC SHALL accept `s3://BUCKET/PREFIX`, using the S3 API with path-style URLs and AWS
 Signature Version 4, credentials from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
 optionally `AWS_SESSION_TOKEN`, the region from `AWS_REGION` (default `us-east-1`) and the
-endpoint from `--s3-endpoint` (`TIDEDB_S3_ENDPOINT`, default AWS).
+endpoint from `--s3-endpoint` (`TIDEDB_S3_ENDPOINT`, default AWS), which SHALL be only
+`http(s)://host[:port]`: a path, query, fragment or user name SHALL be refused.
 
 #### Scenario: Signature matches the AWS example
 - **WHEN** the signer signs the GET request of the AWS Signature Version 4 documentation example
@@ -77,6 +84,10 @@ endpoint from `--s3-endpoint` (`TIDEDB_S3_ENDPOINT`, default AWS).
 #### Scenario: Missing credentials
 - **WHEN** `tidedb cluster snapshot --to s3://backups/x` runs without `AWS_ACCESS_KEY_ID`
 - **THEN** it exits 1 saying which variable is missing, before any node takes a snapshot
+
+#### Scenario: Object storage endpoint is checked
+- **WHEN** `--s3-endpoint` has a path, a query (`https://host/?x=1`), a fragment or a user name
+- **THEN** it is refused as an invalid `--s3-endpoint`
 
 ### Requirement: Object storage transfers
 Files SHALL stream from the node to the store without a local copy, and a file over 5 GiB SHALL
@@ -100,6 +111,21 @@ cluster at LEVEL (default `all`).
 #### Scenario: Damaged backup refused
 - **WHEN** one SSTable of a backup is changed by one byte and the backup is restored
 - **THEN** the command exits 1 naming the file and its SHA-256 mismatch, and no record is loaded
+
+### Requirement: Restore reads only the backup
+Before reading or downloading any file, the restore SHALL check every name in `backup.json`
+that becomes a path: node IDs SHALL be unique UUIDs and file paths only `MANIFEST` or
+`sst/<digits>.sst`, each listed once. In a backup directory a file SHALL resolve, symbolic links
+included, to a file inside it. Every SSTable a node's `MANIFEST` names SHALL be listed in
+`backup.json`.
+
+#### Scenario: Crafted backup.json refused
+- **WHEN** a `backup.json` in a directory or in object storage names a node `../victim`, an absolute path or `x/../../victim`, or a file `../../victim/MANIFEST`, an absolute path or `sst/sub/000001.sst`, or a node directory is a symbolic link out of the backup
+- **THEN** the restore exits 1 naming the invalid name, having read no file outside the backup (no digest of it is printed), fetched nothing but `backup.json` and created no file or directory
+
+#### Scenario: SSTable missing from backup.json refused
+- **WHEN** the `MANIFEST` of a node names an SSTable that `backup.json` does not list
+- **THEN** the restore exits 1 naming that SSTable, and nothing is loaded
 
 ### Requirement: Restore verification
 After loading, the restore SHALL read every key back at `quorum`: a value SHALL come back with

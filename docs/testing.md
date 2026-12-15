@@ -61,6 +61,11 @@ temporarily broken on purpose (a "mutation") to confirm the test fails, then res
 | A snapshot outlives compaction | symbolic links instead of hard links | `snapshot_outlives_compaction` fails (the snapshot cannot open its SSTables once compaction deleted them) |
 | Writes after a restore win over restored data | the load does not move the coordinator's clock | `loaded_records_keep_their_timestamps` fails (the later write gets an older timestamp than the loaded record) |
 | A damaged backup is never loaded | the restore checks only file sizes, not SHA-256 | `damaged_backup_is_refused` fails (the restore stops later, at the SSTable checksum, without naming the SHA-256 mismatch) |
+| A crafted `backup.json` never makes a restore read or write outside the backup | the name checks (`check_backup`) return at once; the containment check skipped too | `crafted_backup_json_is_refused_from_object_storage` fails (the downloaded object is written to `escaped/MANIFEST` outside `--work-dir`); with both, `crafted_backup_json_is_refused_in_a_directory` fails (the error prints the SHA-256 of a file outside the backup) |
+| A backup directory cannot link to files outside it | the containment check skipped | `crafted_backup_json_is_refused_in_a_directory` (the linked node directory) and `restore_reads_only_inside_the_backup` fail |
+| Every SSTable a restore loads was checked | the MANIFEST-against-`backup.json` check finds nothing | `sstable_missing_from_backup_json_is_refused` fails (the restore goes on to load) |
+| Crafted names from a node never make a snapshot write outside DEST | no node ID check and no file-list check | `snapshot_refuses_crafted_names_from_a_node` fails (exit 0, `escaped/MANIFEST` written outside DEST) |
+| `--s3-endpoint` carries nothing unsigned | the query check removed | `endpoint_is_scheme_host_and_port_only` fails on `https://s3.example.com/?x-id=1` |
 | Object storage requests are correctly signed | `x-amz-content-sha256` left out of the signed headers | `cluster_snapshot_to_object_storage` fails (the test server answers `403 SignatureDoesNotMatch`) |
 | The image can reach HTTPS object storage | the image built without `ca-certificates` | `scripts/check-image.sh` step 7 fails ("No CA certificates were loaded from the system") |
 
@@ -444,11 +449,15 @@ These come from the `add-backups` change.
 | Load needs the replicas | `tidedb-node/tests/backups.rs::load_needs_the_replicas` |
 | Cluster snapshot to a directory | `tidedb-cli/tests/backup.rs::cluster_snapshot_to_a_directory` |
 | Cluster snapshot refuses a down node | `tidedb-cli/tests/backup.rs::cluster_snapshot_refuses_a_down_node`, `::unreachable_advertised_address_is_refused` |
+| Snapshot refuses crafted names from a node | `tidedb-cli/tests/backup.rs::snapshot_refuses_crafted_names_from_a_node` |
 | Signature matches the AWS example | `tidedb-cli/src/s3.rs::signature_matches_the_aws_example` |
 | Missing credentials | `tidedb-cli/tests/backup.rs::missing_credentials` |
+| Object storage endpoint is checked | `tidedb-cli/src/s3.rs::endpoint_is_scheme_host_and_port_only` |
 | Cluster snapshot to object storage | `tidedb-cli/tests/backup.rs::cluster_snapshot_to_object_storage` (an in-process S3 server that verifies every signature); `scripts/check-backup.sh` (VersityGW) |
 | Restore into a new cluster | `tidedb-cli/tests/backup.rs::restore_into_a_new_cluster` |
 | Damaged backup refused | `tidedb-cli/tests/backup.rs::damaged_backup_is_refused` |
+| Crafted backup.json refused | `tidedb-cli/tests/backup.rs::crafted_backup_json_is_refused_in_a_directory`, `::crafted_backup_json_is_refused_from_object_storage`; `tidedb-cli/src/backup.rs::backup_names_are_checked`, `::restore_reads_only_inside_the_backup` |
+| SSTable missing from backup.json refused | `tidedb-cli/tests/backup.rs::sstable_missing_from_backup_json_is_refused` |
 | Verification finds changed keys | `tidedb-cli/tests/backup.rs::verification_finds_changed_keys` |
 
 ### container-image, test-vm (backup additions)

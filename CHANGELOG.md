@@ -12,7 +12,9 @@ and the project uses [semantic versioning](https://semver.org/).
   node), copies the files to a directory or S3-compatible object storage (AWS Signature
   Version 4, `AWS_*` credentials, `--s3-endpoint`) and writes `backup.json` with every file's
   size and SHA-256 last. It holds every write acknowledged before it started and refuses to run
-  with a member down. `tidedb restore --from ...` checks every file, merges the snapshots of all
+  with a member down. `tidedb restore --from ...` checks the node IDs and file names in
+  `backup.json` before touching any file (so a crafted one cannot reach files outside the backup
+  or the work directory) and every file's SHA-256, merges the snapshots of all
   nodes, loads the records with their timestamps into a cluster of any size and reads every key
   back (`--verify-only`, `--no-verify`, `--work-dir`).
 - **API:** `POST`, `GET` and `DELETE` under `/v1/admin/snapshots` (take, list, download, delete

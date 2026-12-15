@@ -69,23 +69,37 @@ impl Config {
             .find_map(|v| std::env::var(v).ok().filter(|r| !r.trim().is_empty()))
             .unwrap_or_else(|| "us-east-1".into());
         let endpoint = match endpoint {
-            Some(e) => e.trim_end_matches('/').to_string(),
-            None => format!("https://s3.{region}.amazonaws.com"),
+            Some(e) => parse_endpoint(e)?,
+            None => parse_endpoint(&format!("https://s3.{region}.amazonaws.com"))?,
         };
-        let endpoint = reqwest::Url::parse(&endpoint)
-            .with_context(|| format!("invalid --s3-endpoint {endpoint:?}"))?;
-        if !matches!(endpoint.scheme(), "http" | "https")
-            || endpoint.host_str().is_none()
-            || endpoint.path() != "/"
-        {
-            bail!("--s3-endpoint must look like https://host[:port], without a path");
-        }
         Ok(Self {
             endpoint,
             region,
             credentials,
         })
     }
+}
+
+/// Parses `--s3-endpoint`: `http(s)://host[:port]` and nothing more. A path, a query, a
+/// fragment or a user name would be sent with every request without being signed (the signer
+/// signs the bucket and key as the whole path and an empty query), so they are refused.
+fn parse_endpoint(endpoint: &str) -> anyhow::Result<reqwest::Url> {
+    let trimmed = endpoint.trim_end_matches('/');
+    let url = reqwest::Url::parse(trimmed)
+        .with_context(|| format!("invalid --s3-endpoint {endpoint:?}"))?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        bail!(
+            "invalid --s3-endpoint {endpoint:?}: it must look like https://host[:port], without a path, query, fragment or user name"
+        );
+    }
+    Ok(url)
 }
 
 /// A bucket and key prefix in a store.
@@ -407,6 +421,36 @@ mod tests {
                 creds.access_key
             )
         );
+    }
+
+    #[test]
+    fn endpoint_is_scheme_host_and_port_only() {
+        for ok in [
+            "http://127.0.0.1:7070",
+            "https://s3.eu-west-1.amazonaws.com/",
+            "http://[::1]:9000",
+        ] {
+            let url = parse_endpoint(ok).unwrap();
+            assert_eq!(url.path(), "/", "{ok}");
+        }
+        for bad in [
+            "https://s3.example.com/bucket",
+            "https://s3.example.com/?x-id=1",
+            "https://s3.example.com?x-id=1",
+            "https://s3.example.com/?",
+            "https://s3.example.com/#frag",
+            "https://s3.example.com#",
+            "https://user@s3.example.com",
+            "https://user:pass@s3.example.com",
+            "ftp://s3.example.com",
+            "s3.example.com",
+        ] {
+            let err = parse_endpoint(bad).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("invalid --s3-endpoint"),
+                "{bad}: {err:#}"
+            );
+        }
     }
 
     #[test]

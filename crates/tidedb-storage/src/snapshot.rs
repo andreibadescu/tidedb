@@ -27,6 +27,21 @@ pub fn open_tables(dir: &Path) -> Result<Vec<Arc<SsTable>>> {
         .collect()
 }
 
+/// The SSTables the `MANIFEST` of the snapshot in `dir` names, as paths relative to `dir`
+/// (`sst/000042.sst`): the files [`open_tables`] reads besides the `MANIFEST` itself.
+pub fn table_files(dir: &Path) -> Result<Vec<String>> {
+    let manifest = Manifest::load(dir)?
+        .ok_or_else(|| StorageError::corrupt(dir.join("MANIFEST"), "missing"))?;
+    Ok(manifest
+        .sstables
+        .iter()
+        .map(|&id| {
+            let file = table_path(Path::new(""), id);
+            format!("sst/{}", file.display())
+        })
+        .collect())
+}
+
 /// Merges tables (of one or several snapshots) into one record per key: the version with the
 /// highest timestamp, tombstones included, in `(token, key)` order. Memory use is one record
 /// per table.

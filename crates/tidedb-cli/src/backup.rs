@@ -106,6 +106,93 @@ pub struct BackupFile {
     pub sha256: String,
 }
 
+// Node IDs and file paths name directories and files on this machine: a restore reads
+// `<backup>/<node-id>/<path>` or downloads into `<work-dir>/<node-id>/<path>`, and a snapshot
+// to a directory writes `<dest>/<name>/<node-id>/<path>`. They come from `backup.json` or from
+// the nodes, so they are checked before any file is touched: a `..`, a `/` too many or an
+// absolute path would otherwise read or write files outside those directories.
+
+/// Whether `id` is a node ID as nodes write it: a UUID in its lowercase hyphenated form
+/// (`8-4-4-4-12` hexadecimal digits). Such a name is one plain directory name.
+fn valid_node_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
+        })
+}
+
+/// Whether `path` is a file a node snapshot holds: `MANIFEST` or `sst/<digits>.sst` with at
+/// least six digits (see the storage engine), and nothing else.
+fn valid_snapshot_file(path: &str) -> bool {
+    path == "MANIFEST"
+        || path
+            .strip_prefix("sst/")
+            .and_then(|f| f.strip_suffix(".sst"))
+            .is_some_and(|id| id.len() >= 6 && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Checks a node ID and the paths of its snapshot files: one MANIFEST, SSTables, no duplicates.
+fn check_node_files<'a>(
+    node_id: &str,
+    paths: impl IntoIterator<Item = &'a str>,
+) -> anyhow::Result<()> {
+    if !valid_node_id(node_id) {
+        bail!(
+            "invalid node ID {node_id:?}: expected a UUID such as 0b6d3f1e-8c2a-4f5e-9d71-2a4c6e8f0a1b"
+        );
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut manifest = false;
+    for p in paths {
+        if !valid_snapshot_file(p) {
+            bail!(
+                "invalid file {p:?} for node {node_id}: a snapshot holds only MANIFEST and sst/NNNNNN.sst"
+            );
+        }
+        if !seen.insert(p) {
+            bail!("file {p:?} is listed twice for node {node_id}");
+        }
+        manifest |= p == "MANIFEST";
+    }
+    if !manifest {
+        bail!("node {node_id} has no MANIFEST");
+    }
+    Ok(())
+}
+
+/// Checks everything in `backup.json` that names a file, before any file is read or written.
+fn check_backup(backup: &Backup) -> anyhow::Result<()> {
+    let mut ids = std::collections::HashSet::new();
+    for node in &backup.nodes {
+        check_node_files(&node.node_id, node.files.iter().map(|f| f.path.as_str()))?;
+        if !ids.insert(node.node_id.as_str()) {
+            bail!("node {} is listed twice", node.node_id);
+        }
+    }
+    Ok(())
+}
+
+/// `root.join(rel)`, after checking that it resolves (symbolic links included) to a file
+/// inside `root`, so a link in a backup directory cannot make the restore read another file.
+fn contained(root: &Path, rel: &str) -> anyhow::Result<PathBuf> {
+    let path = root.join(rel);
+    let real = path
+        .canonicalize()
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    let real_root = root
+        .canonicalize()
+        .with_context(|| format!("cannot read {}", root.display()))?;
+    if !real.starts_with(&real_root) || !real.is_file() {
+        bail!(
+            "{} is not a file inside the backup directory {}; nothing was loaded",
+            path.display(),
+            root.display()
+        );
+    }
+    Ok(path)
+}
+
 /// Talks to the nodes: the CLI's client with its token, but without a total timeout (files can
 /// be large), and the scheme of `--node` for the members' addresses.
 pub struct Nodes {
@@ -247,7 +334,11 @@ impl Location {
                         .await
                         .with_context(|| format!("cannot create {}", parent.display()))?;
                 }
-                let mut file = tokio::fs::File::create(&path)
+                // A new file only: never one (or a link) that is already there.
+                let mut file = tokio::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
                     .await
                     .with_context(|| format!("cannot create {}", path.display()))?;
                 let mut hash = digest::Context::new(&digest::SHA256);
@@ -334,6 +425,13 @@ pub async fn snapshot(nodes: &Nodes, dest: Location, args: SnapshotArgs) -> anyh
     }
     // The CLI reaches every member at the client address it advertises.
     for m in &members {
+        if !valid_node_id(&m.node_id) {
+            bail!(
+                "the cluster lists the invalid node ID {:?} at {}: expected a UUID",
+                m.node_id,
+                m.address
+            );
+        }
         let host = m
             .address
             .rsplit_once(':')
@@ -475,6 +573,8 @@ async fn copy_backup(
             address: m.address.clone(),
             files: Vec::new(),
         };
+        check_node_files(&m.node_id, info.files.iter().map(|f| f.path.as_str()))
+            .context("the node's snapshot listing")?;
         for f in &info.files {
             if f.bytes > s3::MAX_PUT_BYTES && matches!(dest, Location::S3(_)) {
                 bail!(
@@ -568,43 +668,62 @@ pub async fn restore(nodes: &Nodes, src: Location, args: RestoreArgs) -> anyhow:
         );
     }
 
-    // Fetch (from object storage) and check every file before loading anything.
-    let work = TempDir(
-        args.work_dir
-            .clone()
-            .unwrap_or_else(std::env::temp_dir)
-            .join(format!(
+    // Every name in backup.json that becomes a path is checked before any file is touched.
+    check_backup(&backup).with_context(|| {
+        format!(
+            "{} is not a valid backup; nothing was read or loaded",
+            src.display(BACKUP_FILE)
+        )
+    })?;
+
+    // Fetch (from object storage) and check every file before loading anything. The work
+    // directory is new (creating it fails if the name exists), so nothing in it was placed
+    // there by anyone else, and only then is it deleted afterwards.
+    let work = match &src {
+        Location::S3(_) => {
+            let parent = args.work_dir.clone().unwrap_or_else(std::env::temp_dir);
+            let dir = parent.join(format!(
                 "tidedb-restore-{}-{}",
                 std::process::id(),
                 now_ms()
-            )),
-    );
-    if matches!(src, Location::S3(_)) {
-        std::fs::create_dir_all(&work.0).with_context(|| {
-            format!(
-                "cannot create the work directory {}; choose a writable one with --work-dir",
-                work.0.display()
-            )
-        })?;
-    }
+            ));
+            std::fs::create_dir_all(&parent)
+                .and_then(|()| std::fs::create_dir(&dir))
+                .with_context(|| {
+                    format!(
+                        "cannot create the work directory {}; choose a writable one with --work-dir",
+                        dir.display()
+                    )
+                })?;
+            Some(TempDir(dir))
+        }
+        Location::Dir(_) => None,
+    };
+    let root = match (&src, &work) {
+        (Location::Dir(d), _) => d.clone(),
+        (Location::S3(_), Some(w)) => w.0.clone(),
+        (Location::S3(_), None) => {
+            unreachable!("a restore from object storage has a work directory")
+        }
+    };
     let mut dirs = Vec::new();
     for node in &backup.nodes {
-        let dir = match &src {
-            Location::Dir(d) => d.join(&node.node_id),
-            Location::S3(_) => work.0.join(&node.node_id),
-        };
+        let dir = root.join(&node.node_id);
         for f in &node.files {
             let key = format!("{}/{}", node.node_id, f.path);
-            let path = dir.join(&f.path);
-            if let Location::S3(store) = &src {
-                let resp = store
-                    .get(&key)
-                    .await?
-                    .ok_or_else(|| anyhow!("{} is missing", store.display(&key)))?;
-                Location::Dir(work.0.clone())
-                    .put_response(&key, resp, f.bytes)
-                    .await?;
-            }
+            let path = match &src {
+                Location::S3(store) => {
+                    let resp = store
+                        .get(&key)
+                        .await?
+                        .ok_or_else(|| anyhow!("{} is missing", store.display(&key)))?;
+                    Location::Dir(root.clone())
+                        .put_response(&key, resp, f.bytes)
+                        .await?;
+                    root.join(&key)
+                }
+                Location::Dir(_) => contained(&root, &key)?,
+            };
             let p = path.clone();
             let (bytes, sha256) = tokio::task::spawn_blocking(move || file_sha256(&p))
                 .await?
@@ -617,6 +736,20 @@ pub async fn restore(nodes: &Nodes, src: Location, args: RestoreArgs) -> anyhow:
                     f.sha256
                 );
             }
+        }
+        // Loading reads the SSTables the MANIFEST names: each must be a file checked above.
+        let d = dir.clone();
+        let tables = tokio::task::spawn_blocking(move || tidedb_storage::snapshot::table_files(&d))
+            .await?
+            .with_context(|| format!("cannot open the snapshot of node {}", node.node_id))?;
+        if let Some(t) = tables
+            .iter()
+            .find(|t| !node.files.iter().any(|f| &f.path == *t))
+        {
+            bail!(
+                "the MANIFEST of node {} names {t}, which {BACKUP_FILE} does not list; nothing was loaded",
+                node.node_id
+            );
         }
         dirs.push(dir);
     }
@@ -796,4 +929,136 @@ async fn compare(
         (Some(_), 404) => Some(format!("{key:?}: missing in the cluster")),
         (_, s) => return Err(crate::api_error(s, &body).context(format!("reading {key:?}"))),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "0b6d3f1e-8c2a-4f5e-9d71-2a4c6e8f0a1b";
+
+    fn backup(nodes: &[(&str, &[&str])]) -> Backup {
+        Backup {
+            format: FORMAT,
+            name: "b1".into(),
+            created_ms: 0,
+            cluster: "tidedb".into(),
+            replication_factor: 3,
+            tidedb_version: "test".into(),
+            nodes: nodes
+                .iter()
+                .map(|(id, files)| BackupNode {
+                    node_id: id.to_string(),
+                    address: "127.0.0.1:7070".into(),
+                    files: files
+                        .iter()
+                        .map(|p| BackupFile {
+                            path: p.to_string(),
+                            bytes: 0,
+                            sha256: String::new(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn backup_names_are_checked() {
+        let ok = ["MANIFEST", "sst/000001.sst", "sst/1234567.sst"];
+        assert!(check_backup(&backup(&[(ID, &ok)])).is_ok());
+        let other = "ffffffff-0000-4000-8000-000000000000";
+        assert!(check_backup(&backup(&[(ID, &ok), (other, &["MANIFEST"])])).is_ok());
+
+        for id in [
+            "",
+            ".",
+            "..",
+            "../../victim",
+            "/tmp/victim",
+            "/",
+            "a/b",
+            "0b6d3f1e-8c2a-4f5e-9d71-2a4c6e8f0a1b/..",
+            "../d3f1e-8c2a-4f5e-9d71-2a4c6e8f0a1b",
+            "0B6D3F1E-8C2A-4F5E-9D71-2A4C6E8F0A1B",
+            "0b6d3f1e8c2a4f5e9d712a4c6e8f0a1b",
+            "0b6d3f1e-8c2a-4f5e-9d71-2a4c6e8f0a1",
+            "0b6d3f1e-8c2a-4f5e-9d71-2a4c6e8f0a1bb",
+            "0b6d3f1e-8c2a-4f5e-9d71-2a4c6e8f0a1g",
+            "0b6d3f1e-8c2a-4f5e-9d71/2a4c6e8f0a1b",
+            "0b6d3f1e-8c2a-4f5e-9d71\\2a4c6e8f0a1b",
+            "0b6d3f1e-8c2a-4f5e-9d71-2a4c6e8f0a1\0",
+            "C:\\victim",
+            "node-1",
+        ] {
+            let err = check_backup(&backup(&[(id, &ok)])).unwrap_err();
+            assert!(err.to_string().contains("invalid node ID"), "{id:?}: {err}");
+        }
+
+        for path in [
+            "",
+            ".",
+            "..",
+            "/etc/passwd",
+            "../MANIFEST",
+            "../../victim",
+            "./MANIFEST",
+            "MANIFEST/",
+            "MANIFEST/..",
+            "manifest",
+            "sst",
+            "sst/",
+            "sst/../MANIFEST",
+            "sst/..",
+            "sst//000001.sst",
+            "sst/./000001.sst",
+            "sst/sub/000001.sst",
+            "sst/000001.sst/",
+            "sst/000001.sst/..",
+            "sst\\000001.sst",
+            "/sst/000001.sst",
+            "sst/1.sst",
+            "sst/00001.sst",
+            "sst/abcdef.sst",
+            "sst/000001.sst.tmp",
+            "sst/-00001.sst",
+            "sst/000001.log",
+            "wal/000001.log",
+            "snapshot.json",
+            "node.json",
+        ] {
+            let err = check_backup(&backup(&[(ID, &["MANIFEST", path])])).unwrap_err();
+            assert!(err.to_string().contains("invalid file"), "{path:?}: {err}");
+        }
+
+        let twice = check_backup(&backup(&[(ID, &ok), (ID, &ok)])).unwrap_err();
+        assert!(twice.to_string().contains("listed twice"), "{twice}");
+        let dup = check_backup(&backup(&[(ID, &["MANIFEST", "MANIFEST"])])).unwrap_err();
+        assert!(dup.to_string().contains("listed twice"), "{dup}");
+        let none = check_backup(&backup(&[(ID, &["sst/000001.sst"])])).unwrap_err();
+        assert!(none.to_string().contains("no MANIFEST"), "{none}");
+    }
+
+    #[test]
+    fn restore_reads_only_inside_the_backup() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("backup");
+        std::fs::create_dir_all(root.join(ID).join("sst")).unwrap();
+        std::fs::write(root.join(ID).join("MANIFEST"), b"m").unwrap();
+        let outside = tmp.path().join("secret");
+        std::fs::write(&outside, b"secret").unwrap();
+        assert!(contained(&root, &format!("{ID}/MANIFEST")).is_ok());
+        // A link to a file outside the backup, from a file and from a directory.
+        symlink(&outside, root.join(ID).join("sst/000001.sst")).unwrap();
+        let err = contained(&root, &format!("{ID}/sst/000001.sst")).unwrap_err();
+        assert!(err.to_string().contains("not a file inside"), "{err}");
+        let other = "ffffffff-0000-4000-8000-000000000000";
+        symlink(tmp.path(), root.join(other)).unwrap();
+        let err = contained(&root, &format!("{other}/secret")).unwrap_err();
+        assert!(err.to_string().contains("not a file inside"), "{err}");
+        // A directory is not a file.
+        let err = contained(&root, &format!("{ID}/sst")).unwrap_err();
+        assert!(err.to_string().contains("not a file inside"), "{err}");
+    }
 }

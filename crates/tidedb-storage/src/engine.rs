@@ -1309,6 +1309,12 @@ mod tests {
             assert_eq!(linked.ino(), live.ino(), "{} is a hard link", f.path);
             assert_eq!(linked.len(), f.bytes);
         }
+        let listed: Vec<&str> = ssts.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            crate::snapshot::table_files(&snap).unwrap(),
+            listed,
+            "the MANIFEST names exactly the listed SSTables"
+        );
         let got = read_snapshot(&snap);
         let want = newest(&written);
         assert!(want.iter().any(|r| r.is_tombstone()));

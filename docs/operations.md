@@ -328,7 +328,12 @@ incomplete.
 The credentials need `s3:PutObject` and `s3:GetObject` on the prefix, and `s3:ListBucket` on the
 bucket (without it S3 answers `403` instead of `404` for the missing `backup.json` the command
 checks for). Files stream from the nodes to the store without a local copy; one file can be at
-most 5 GiB. Use the bucket's encryption and lifecycle rules for encryption at rest and for
+most 5 GiB. In a directory the command claims `DEST/<name>` by creating it, so a name that exists
+is refused. In object storage it can only check that `<name>/backup.json` does not exist yet:
+after a failed run, objects of the incomplete backup stay under `<name>/`, so retry with another
+`--name` (or delete that prefix first), and do not run two backups with the same name at once.
+`--s3-endpoint` takes only the scheme, host and port: a path, query, fragment or user name is
+refused. Use the bucket's encryption and lifecycle rules for encryption at rest and for
 expiring old backups.
 
 ### Runbook: back up a cluster
@@ -355,7 +360,13 @@ tidedb --node new-node-1:7070 restore --from s3://my-backups/tidedb/prod/tidedb-
 ```
 
 1. Every file is checked against its size and SHA-256 first; one damaged file stops the restore
-   before anything is loaded.
+   before anything is loaded. Before any file is read or downloaded, the restore also checks the
+   names in `backup.json`, because they become paths on the machine running it: node IDs must be
+   UUIDs and files only `MANIFEST` or `sst/NNNNNN.sst`, so a crafted `backup.json` (with `..` or
+   an absolute path) cannot make it read or write files outside the backup or the work
+   directory. In a backup directory, a file reached through a symbolic link pointing outside it
+   is refused too, and every SSTable a node's `MANIFEST` names must be listed (and so checked) in
+   `backup.json`.
 2. The snapshots of all nodes are merged: replicas hold copies of the same keys, and for each key
    the version with the highest timestamp wins.
 3. The records are loaded with their original timestamps (`POST /v1/admin/load`) at `all` by
