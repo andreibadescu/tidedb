@@ -284,10 +284,148 @@ or --token-file" without a token, "the node did not accept the token" with one.
   wal/          write-ahead log segments
   sst/          SSTables (immutable sorted data files)
   hints/        writes held for nodes that were down
+  snapshots/    snapshots taken for backups, until they are deleted (see Backups and restore)
 ```
 
-Back up a node by stopping it (or snapshotting the volume) and copying the whole directory.
-Never copy `node.json` to another node: two nodes with the same ID corrupt the ring.
+Never copy `node.json` to another node: two nodes with the same ID corrupt the ring. To back up
+the data, use `tidedb cluster snapshot` (below) rather than copying directories.
+
+## Backups and restore
+
+Replication protects against losing nodes, not against losing the cluster: a deleted volume or
+namespace, a bad upgrade, or a mistaken `DELETE`, which is replicated like any write. A backup is
+a copy of the data outside the cluster.
+
+### What a backup is
+
+`tidedb cluster snapshot --to DEST` asks every node for a **snapshot**: the node flushes its
+memtable and hard-links its current SSTables into `<data-dir>/snapshots/<name>/` (a hard link is a
+second name for the same file, so this takes milliseconds and no extra space). The CLI then copies
+every node's files to `DEST/<name>/<node-id>/`, writes `DEST/<name>/backup.json` (every file's
+size and SHA-256) last, and deletes the node snapshots. A backup without `backup.json` is
+incomplete.
+
+- **What it holds:** every write acknowledged before the command started, at any consistency
+  level, with its timestamp; deletes as tombstones. Writes that run during the command may or may
+  not be in it. To get an exact point in time, stop writing first.
+- **Requirements:** every member that has not left must be `up` (otherwise the command refuses:
+  a down node's snapshot would be missing); each node's advertised client address
+  (`--advertise-client`) must be reachable from where the CLI runs (the Helm chart sets pod
+  addresses; in the compose stack they are the host ports); with authentication, an `admin`
+  token.
+- **Cost on the nodes:** one flush each, no copy. While a snapshot exists it keeps the SSTables
+  it links on disk even after compaction has replaced them, so the CLI deletes it after copying.
+
+`DEST` is a directory or `s3://BUCKET/PREFIX` on any S3-compatible object storage:
+
+| Setting | Meaning |
+|---|---|
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | credentials (required for `s3://`); `AWS_SESSION_TOKEN` for temporary ones |
+| `AWS_REGION` (or `AWS_DEFAULT_REGION`) | region for the signature (default `us-east-1`) |
+| `TIDEDB_S3_ENDPOINT` or the CLI's `--s3-endpoint` | `http(s)://host[:port]` of another S3-compatible store (default AWS); URLs are path-style (`ENDPOINT/BUCKET/KEY`) |
+| the CLI's `--ca-cert` | also trusted for an `https://` endpoint, besides the system's CA certificates (the image has them) |
+
+The credentials need `s3:PutObject` and `s3:GetObject` on the prefix, and `s3:ListBucket` on the
+bucket (without it S3 answers `403` instead of `404` for the missing `backup.json` the command
+checks for). Files stream from the nodes to the store without a local copy; one file can be at
+most 5 GiB. Use the bucket's encryption and lifecycle rules for encryption at rest and for
+expiring old backups.
+
+### Runbook: back up a cluster
+
+```bash
+export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... AWS_REGION=eu-west-1
+tidedb cluster snapshot --to s3://my-backups/tidedb/prod
+# copied node 017fc7a2-... (4 files)
+# ...
+# backup tidedb-20261215T180000Z: 3 nodes, 12 files, 48211456 bytes, at s3://my-backups/tidedb/prod/tidedb-20261215T180000Z
+tidedb cluster snapshot --to /backups --name before-upgrade     # or to a directory
+```
+
+### Runbook: restore into a new cluster
+
+Start the new cluster (any number of nodes, and a replication factor of your choice), then load
+the backup through any of its nodes:
+
+```bash
+tidedb --node new-node-1:7070 restore --from s3://my-backups/tidedb/prod/tidedb-20261215T180000Z
+# backup tidedb-20261215T180000Z of cluster tidedb: 3 nodes, every file checked
+# loaded 1581 records (5 of them deletes) at all
+# verified 1581 keys: every key matches the backup
+```
+
+1. Every file is checked against its size and SHA-256 first; one damaged file stops the restore
+   before anything is loaded.
+2. The snapshots of all nodes are merged: replicas hold copies of the same keys, and for each key
+   the version with the highest timestamp wins.
+3. The records are loaded with their original timestamps (`POST /v1/admin/load`) at `all` by
+   default, so every replica has them without waiting for repair; `--consistency quorum` works
+   with a node of the new cluster down. The nodes move their clocks past the loaded timestamps,
+   so later writes win over restored data.
+4. Every key is read back at `quorum` and compared (value and timestamp; deleted keys must be
+   absent). Any difference fails the command and names up to 10 keys.
+
+From object storage, the files are downloaded to a temporary directory first (`--work-dir`,
+default `$TMPDIR`), which needs as much space as the backup and is deleted afterwards. A restore
+into a cluster that already holds data merges by timestamp, like replication: newer data in the
+cluster wins. `restore --verify-only` compares a cluster with a backup without loading anything,
+for example to check a cluster restored earlier.
+
+### On Kubernetes
+
+Run the CLI from the image as a Job (or a CronJob for a schedule) in the cluster's namespace, with
+the S3 credentials and the admin token from Secrets:
+
+```yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: tidedb-backup}
+spec:
+  schedule: "17 2 * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          securityContext: {runAsNonRoot: true, runAsUser: 10001}
+          containers:
+            - name: backup
+              image: ghcr.io/andreibadescu/tidedb:main   # backups are not in a release yet
+              command: [tidedb, cluster, snapshot, --to, s3://my-backups/tidedb/prod]
+              env:
+                - {name: TIDEDB_NODE, value: "http://tidedb:7070"}
+                - {name: TIDEDB_TOKEN, valueFrom: {secretKeyRef: {name: tidedb-backup, key: token}}}
+                - {name: AWS_REGION, value: eu-west-1}
+                - {name: AWS_ACCESS_KEY_ID, valueFrom: {secretKeyRef: {name: tidedb-backup, key: access-key}}}
+                - {name: AWS_SECRET_ACCESS_KEY, valueFrom: {secretKeyRef: {name: tidedb-backup, key: secret-key}}}
+              securityContext: {readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+```
+
+With the chart's NetworkPolicy and `networkPolicy.clientFrom` set, allow the Job's pods to reach
+the client port. A restore Job is the same with `restore --from ...` and an `emptyDir` mounted at
+`/tmp` (the root filesystem is read-only).
+
+### Snapshots left on nodes
+
+`--keep`, or a CLI that was killed, leaves snapshots on the nodes. List and delete them (admin
+token):
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" http://node:7070/v1/admin/snapshots
+curl -s -X DELETE -H "Authorization: Bearer $TOKEN" http://node:7070/v1/admin/snapshots/NAME
+```
+
+| Endpoint | What it does |
+|---|---|
+| `POST /v1/admin/snapshots` with `{"name": NAME}` | take a snapshot; `201` with its files; `409 conflict` if the name exists |
+| `GET /v1/admin/snapshots` | list the snapshots (name, creation time, files and sizes) |
+| `GET /v1/admin/snapshots/{name}/{file}` | download one listed file (`MANIFEST`, `sst/000042.sst`) |
+| `DELETE /v1/admin/snapshots/{name}` | delete a snapshot |
+| `POST /v1/admin/load?consistency=` | store a postcard-encoded list of records with their timestamps (up to 16 MiB); used by `restore` |
+
+Names are 1 to 64 characters from `A-Z a-z 0-9 . _ -` and do not start with a dot.
 
 ## Health checks
 

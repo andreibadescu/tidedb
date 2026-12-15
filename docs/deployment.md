@@ -69,7 +69,9 @@ emulation, so a multi-arch build takes about the same time as a single one. The 
 published release was amd64-only and could not be pulled on an arm64 Mac, which is how this
 was found.
 
-**Size:** 116 MB unpacked (Debian slim is most of it; 113 MB before TLS).
+**Size:** 132 MB unpacked (Debian slim is most of it), with Debian's CA certificates since
+backups: the CLI in the image verifies HTTPS object storage against them (see
+[Backups and restore](operations.md#backups-and-restore); a Kubernetes CronJob is shown there).
 
 **Checks run on 2026-12-14:**
 

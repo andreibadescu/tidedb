@@ -9,6 +9,7 @@
 # 4. is smaller than 150 MB unpacked
 # 5. becomes healthy with TLS on the client API (certificates from `tidedb certs` in the image)
 # 6. contains the three binaries and no Rust toolchain; the operator prints the chart's CRD
+# 7. has CA certificates, so the CLI can reach object storage over HTTPS
 set -euo pipefail
 IMAGE=${1:-tidedb:local}
 NAME=tidedb-check-$$
@@ -81,4 +82,12 @@ docker run --rm --read-only --entrypoint tidedb-operator "$IMAGE" crd |
   diff -u "$(dirname "$0")/../deploy/helm/tidedb/crds/tidedbclusters.yaml" - >&2 ||
   fail "tidedb-operator crd differs from the chart's CRD"
 echo "    ok: $(tr '\n' ' ' <<<"$bins")and no toolchain; tidedb-operator crd matches the chart"
+echo "==> 7. CA certificates for object storage"
+# Without system CA certificates the CLI cannot even build an HTTPS client; with them it gets as
+# far as connecting (to a port where nothing listens).
+out=$(docker run --rm --read-only -e AWS_ACCESS_KEY_ID=check -e AWS_SECRET_ACCESS_KEY=check \
+  --entrypoint tidedb "$IMAGE" restore --from s3://bucket/x --s3-endpoint https://127.0.0.1:1 2>&1 || true)
+[[ $out == *"cannot reach object storage at https://127.0.0.1:1/"* ]] || fail "HTTPS client for object storage: $out"
+docker run --rm --entrypoint test "$IMAGE" -s /etc/ssl/certs/ca-certificates.crt || fail "no CA bundle"
+echo "    ok: CA bundle present, HTTPS client for object storage builds"
 echo "all image checks passed"

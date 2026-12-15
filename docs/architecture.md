@@ -225,6 +225,25 @@ each key.
   (through hints or repair) within the grace period. A node that was down for longer must have
   its data wiped before it rejoins. See `docs/operations.md`.
 
+### Snapshots: a backup for free
+
+A backup of one node must be consistent: if it copied the files while compaction was replacing
+them, it could get a merged file and also the files it came from, or neither. Because SSTables
+never change once written, a consistent copy is just "the current list of SSTables, plus the
+memtable":
+
+1. Flush the memtable, so every acknowledged write is in an SSTable.
+2. While no flush or compaction may change the list (they share one lock), create a **hard link**
+   to every live SSTable in the snapshot directory, and write the list as the snapshot's
+   `MANIFEST`. A hard link is a second name for the same file on disk. It costs no copy and no
+   space, and when compaction later deletes the original name, the data stays until the
+   snapshot's name is deleted too.
+
+Writes continue during all of this; they go to the new memtable and are not in the snapshot. The
+snapshot directory is itself a valid data directory. For a restore, the storage crate opens the
+SSTables of several snapshots and merges them with the same k-way merge compaction uses, keeping
+the newest version of each key. See [Backups and restore](#backups-and-restore).
+
 ### How it is tested
 
 - Unit tests for each piece: WAL torn and corrupt tails, SSTable round trip and corruption
@@ -627,6 +646,35 @@ its data is handed over properly.
 
 Code: `crates/tidedb-node/src/topology.rs`; the operator in `crates/tidedb-operator`
 (`plan.rs` holds the decision rules).
+
+## Backups and restore
+
+A cluster backup is every node's snapshot, copied off the nodes (`tidedb cluster snapshot`).
+The nodes' snapshots are taken a few milliseconds apart, so the backup is not one instant, but
+it holds **every write acknowledged before the backup started**: an acknowledged write is on at
+least one replica, every member is snapshotted (the command refuses to run with a member down),
+and each snapshot holds everything its node acknowledged before. Different replicas may hold
+different versions of a key; that is fine, because the restore resolves them the way reads do.
+
+**Restore loads instead of copying files.** Copying each node's snapshot into a new node with the
+same node ID would only work for a cluster of the same size. Instead `tidedb restore` merges the
+snapshots of all nodes into one record per key (the highest timestamp wins, deletes included)
+and loads those records into the new cluster through any node, which sends each record to its
+replicas under the new cluster's ring. Two details matter:
+
+- **Timestamps are kept.** A restored value keeps the timestamp it had, so last-write-wins still
+  orders it correctly against other copies. The coordinator moves its hybrid logical clock past
+  the newest loaded timestamp (replicas already do this for every write they receive);
+  otherwise a node whose wall clock is behind the old cluster's would give new writes lower
+  timestamps than the restored data, and those new writes would lose.
+- **Verification reads every key back** through the normal client API at `quorum`, comparing
+  value and timestamp, so a restore that finishes has proved that every key came back.
+
+**Object storage.** The CLI talks to S3-compatible storage itself: `PUT` and `GET` of objects
+over HTTP, each signed with AWS Signature Version 4 (an HMAC-SHA256 over a canonical form of
+the request, keyed with a key derived from the secret, the date and the region). That is about a
+hundred lines on top of the HTTP and cryptography libraries TideDB already uses, instead of an
+SDK.
 
 ## TLS: encryption and who may join
 

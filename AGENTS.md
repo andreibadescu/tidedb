@@ -33,9 +33,9 @@ scripts/check-image.sh tidedb:local          # image behaviour (after docker bui
 scripts/dev ./flow NAME ready REVIEWED_SHA   # gate for a reviewed planned change, before archiving
 ```
 
-`scripts/check-compose.sh` and `scripts/k8s-e2e.sh` need several nodes and privileged
-containers, so they run only in the disposable test VM: `scripts/vm-check compose | k8s |
-k8s-secure | all` takes the shared test-VM lock, creates the VM (4 CPUs, 6 GiB, no shares), runs them and
+`scripts/check-compose.sh`, `scripts/k8s-e2e.sh` and `scripts/check-backup.sh` need several nodes
+(and kind privileged containers), so they run only in the disposable test VM: `scripts/vm-check
+compose | k8s | k8s-secure | backup | all` takes the shared test-VM lock, creates the VM (4 CPUs, 6 GiB, no shares), runs them and
 deletes it (with its data disk). If the lock is taken, do other work and retry later; never remove another project's lock.
 Run `scripts/vm delete` after `--keep` or an interrupted run. Gate commits on the exit code of a
 command, not on grepped output.

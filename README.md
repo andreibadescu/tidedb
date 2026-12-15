@@ -43,6 +43,7 @@ accepting reads and writes. When the node returns, the others catch it up automa
 | Conflicts | **Hybrid logical clocks** + last-write-wins; tombstones for deletes | [timestamps](docs/architecture.md#timestamps-and-last-write-wins) |
 | Self-healing | **Hinted handoff**, **read repair**, **Merkle-tree anti-entropy** that sends only differing buckets | [hints](docs/architecture.md#hinted-handoff), [repair](docs/architecture.md#anti-entropy-repair) |
 | Topology | New nodes **stream their data before serving reads**; **decommission** hands data over; dead nodes can be removed | [topology](docs/architecture.md#topology-changes) |
+| Backups | **Snapshots** from a flush and hard links, `tidedb cluster snapshot` to a directory or **S3-compatible storage** (Signature Version 4), **restore** into a cluster of any size that reads every key back | [backups](docs/operations.md#backups-and-restore) |
 | Operations | Config by flags or `TIDEDB_*` env vars, **JSON logs**, liveness/readiness probes, graceful drain on SIGTERM, **Prometheus metrics** | [operations](docs/operations.md) |
 | Security | **TLS** for clients and **mutual TLS** between nodes; **token authentication** with roles (monitor, read, write, admin), stored as hashes and revocable without a restart | [TLS](docs/operations.md#tls), [authentication](docs/operations.md#authentication) |
 | Deployment | **Docker image** (non-root, read-only, scanned), **docker compose** stack with **Prometheus alerts and a Grafana dashboard**, **Helm chart** (StatefulSet, PDB, NetworkPolicy, probes) tested end-to-end on **kind**, and a **Kubernetes operator** that decommissions nodes before scale-in removes their pods | [deployment](docs/deployment.md) |
@@ -169,6 +170,8 @@ tidedb [--node http://127.0.0.1:7070] [--ca-cert ca.crt] [--token-file my.token]
 | `tidedb cluster cleanup` | delete data the node no longer replicates (after adding nodes) |
 | `tidedb cluster decommission` | hand the node's data over and remove it from the cluster |
 | `tidedb cluster remove <node-id>` | remove a dead node (run against any live node) |
+| `tidedb cluster snapshot --to DIR\|s3://BUCKET/PREFIX [--name N] [--keep]` | back up every node to a directory or object storage |
+| `tidedb restore --from DIR\|s3://... [--verify-only\|--no-verify]` | load a backup into the target node's cluster and read every key back |
 | `tidedb bench [--ops N] [--concurrency C] [--write-ratio R] [--value-size B] [--keys K] [--nodes a,b,c]` | load test with throughput and p50/p95/p99 latency |
 | `tidedb certs ca --out DIR` | create a CA for TLS (`ca.crt`, `ca.key`) |
 | `tidedb certs node --ca DIR --out DIR --name NAME --host H...` | create a node certificate signed by that CA |
@@ -198,16 +201,17 @@ tidedb cluster status --json
 | `DELETE /v1/kv/{key}?consistency=` | delete (writes a tombstone) |
 | `GET /v1/cluster` | members, status, ring shares |
 | `POST /v1/admin/repair` · `cleanup` · `decommission` · `remove/{node_id}` | maintenance |
+| `POST` · `GET /v1/admin/snapshots`, `GET` · `DELETE /v1/admin/snapshots/{name}[/{file}]`, `POST /v1/admin/load` | snapshots and restore ([backups](docs/operations.md#backups-and-restore)) |
 | `GET /health/live` · `GET /health/ready` | liveness and readiness probes |
 
 Errors are JSON, `{"error":{"code":"...","message":"..."}}`, with codes `invalid_request` (400),
-`not_found` (404), `too_large` (413), `insufficient_replicas` (503), `unavailable` (503),
+`not_found` (404), `conflict` (409), `too_large` (413), `insufficient_replicas` (503), `unavailable` (503),
 `timeout` (504) and `internal` (500). Keys are up to 1 KiB and values up to 1 MiB.
 
 ## Documentation
 
 - [docs/architecture.md](docs/architecture.md): how it works and why, explained from first principles
-- [docs/operations.md](docs/operations.md): configuration reference, TLS, health checks, logs and runbooks (add, decommission and remove nodes, repair, cleanup, certificate rotation)
+- [docs/operations.md](docs/operations.md): configuration reference, TLS, health checks, logs, backups and runbooks (back up and restore, add, decommission and remove nodes, repair, cleanup, certificate rotation)
 - [docs/deployment.md](docs/deployment.md): container image, docker compose, Helm/Kubernetes, metrics reference, alert runbooks, CI/CD
 - [docs/testing.md](docs/testing.md): test strategy, and which test covers which requirement
 - [docs/benchmarks.md](docs/benchmarks.md): measured throughput and latency
@@ -261,7 +265,8 @@ holds the machine-wide test-VM lock (`~/p/stack/.locks/test-vm`) while it exists
 ```bash
 scripts/vm-check compose                        # build the image, create the VM, run the compose check, delete the VM
 scripts/vm-check k8s                            # the same with the kind end-to-end test
-scripts/vm-check k8s-secure                     # the kind end-to-end test with TLS, tokens and the operator (`all` runs all three)
+scripts/vm-check k8s-secure                     # the kind end-to-end test with TLS, tokens and the operator
+scripts/vm-check backup                         # back up to an S3-compatible server and restore (`all` runs all four)
 scripts/vm delete                               # clean up after --keep or an interrupted run
 ```
 
@@ -270,11 +275,6 @@ scripts/vm delete                               # clean up after --keep or an in
 Possible next steps, roughly in order of value. Each would be planned as an OpenSpec change
 first.
 
-- **Backups and restore.** SSTables never change once written, so a node can take a snapshot
-  almost for free: flush the memtable, then hard-link the current files into a snapshot
-  directory. Next would come a cluster-wide `tidedb cluster snapshot`, copying snapshots off the
-  nodes (to object storage), and restoring them into a new cluster, with a test that restores
-  and reads every key back. The operator could schedule snapshots.
 - **Paged scans by token range.** Records are stored in hash order (by token, then key), so
   queries in key order across the cluster do not fit the design. A paged scan over the ring
   does: list or export every key one token range at a time, from a quorum of replicas, with a
@@ -285,7 +285,8 @@ first.
   replication across regions: a replication factor per region and a consistency level that
   waits only for a quorum of the replicas in the coordinator's region, with hints and repair
   carrying writes between regions.
-- **Operations.** Metrics and leader election for the operator, node certificates reloaded
+- **Operations.** Backup schedules in the operator (a CronJob does it today), metrics and leader
+  election for the operator, node certificates reloaded
   without a restart, and rolling upgrades of the on-disk format (each data directory already
   records its format version, so a node could read the old format while writing the new one).
 

@@ -57,6 +57,12 @@ temporarily broken on purpose (a "mutation") to confirm the test fails, then res
 | The operator never overwrites someone else's replica count | the scale uses the StatefulSet's version read again just before writing | `a_statefulset_changed_during_a_pass_is_not_overwritten` fails (the StatefulSet has 3 replicas instead of the other writer's 5) |
 | The operator deletes the claims the StatefulSet's templates name, and no other | the claims are listed for the template `data` whatever the StatefulSet says | `claims_follow_the_statefulset_templates` fails (it deletes `data-tidedb-3`, keeps `store-` and `logs-tidedb-3`, and never settles) |
 | Every dependency licence is on the allow-list | `Zlib` removed from `deny.toml` | `cargo deny check licenses` fails, naming `foldhash` |
+| A snapshot holds every acknowledged write | the snapshot skips the flush | `snapshot_holds_every_acknowledged_write` fails (2 SSTables instead of 3) and so does `merged_snapshots_keep_the_newest_version` |
+| A snapshot outlives compaction | symbolic links instead of hard links | `snapshot_outlives_compaction` fails (the snapshot cannot open its SSTables once compaction deleted them) |
+| Writes after a restore win over restored data | the load does not move the coordinator's clock | `loaded_records_keep_their_timestamps` fails (the later write gets an older timestamp than the loaded record) |
+| A damaged backup is never loaded | the restore checks only file sizes, not SHA-256 | `damaged_backup_is_refused` fails (the restore stops later, at the SSTable checksum, without naming the SHA-256 mismatch) |
+| Object storage requests are correctly signed | `x-amz-content-sha256` left out of the signed headers | `cluster_snapshot_to_object_storage` fails (the test server answers `403 SignatureDoesNotMatch`) |
+| The image can reach HTTPS object storage | the image built without `ca-certificates` | `scripts/check-image.sh` step 7 fails ("No CA certificates were loaded from the system") |
 
 Two of these checks found real problems in the tests themselves (the first property test
 version could not reach the purge path, and the clock-skew harness was not passing the
@@ -191,7 +197,8 @@ by `tidedb-node/tests/process.rs::configuration_reference_matches_the_binary`.
 These come from the `add-deployment-and-observability` change (archived). Some are verified by scripts
 rather than `cargo test`, because they need Docker or Kubernetes. Every script was run on
 2026-12-14; the kind test is part of CI (see `docs/deployment.md`), and locally the compose and
-kind checks run in the disposable test VM (`scripts/vm-check compose | k8s`).
+kind checks run in the disposable test VM (`scripts/vm-check compose | k8s`; the backup check
+with `scripts/vm-check backup`).
 
 ### metrics
 
@@ -412,3 +419,41 @@ These come from the `harden-operator` change.
 | Licence outside the allow-list refused | `cargo deny check licenses` with a licence removed from `deny.toml` |
 | Known vulnerability refused | `scripts/dev --net ./check security` (it failed on `serde_json` 1.0.156 and passes with 1.0.157) |
 | Dependency policy step | actionlint (in `./check`) and the CI check job's cargo-deny step |
+
+## Backup scenarios
+
+These come from the `add-backups` change.
+
+### storage-engine (snapshots)
+
+| Scenario | Test |
+|---|---|
+| Snapshot holds every acknowledged write | `tidedb-storage/src/engine.rs::snapshot_holds_every_acknowledged_write` |
+| Snapshot outlives compaction | `tidedb-storage/src/engine.rs::snapshot_outlives_compaction` |
+| Snapshot into an existing directory refused | `tidedb-storage/src/engine.rs::snapshot_into_an_existing_directory_is_refused` |
+| Merged snapshots keep the newest version | `tidedb-storage/src/engine.rs::merged_snapshots_keep_the_newest_version` |
+
+### backups
+
+| Scenario | Test |
+|---|---|
+| Node snapshot over the API | `tidedb-node/tests/backups.rs::node_snapshot_over_the_api` |
+| Snapshot endpoints need the admin role | `tidedb-node/tests/auth.rs::snapshot_and_load_endpoints_need_the_admin_role` |
+| Snapshot names are checked | `tidedb-node/tests/backups.rs::snapshot_names_are_checked` |
+| Loaded records keep their timestamps | `tidedb-node/tests/backups.rs::loaded_records_keep_their_timestamps` |
+| Load needs the replicas | `tidedb-node/tests/backups.rs::load_needs_the_replicas` |
+| Cluster snapshot to a directory | `tidedb-cli/tests/backup.rs::cluster_snapshot_to_a_directory` |
+| Cluster snapshot refuses a down node | `tidedb-cli/tests/backup.rs::cluster_snapshot_refuses_a_down_node`, `::unreachable_advertised_address_is_refused` |
+| Signature matches the AWS example | `tidedb-cli/src/s3.rs::signature_matches_the_aws_example` |
+| Missing credentials | `tidedb-cli/tests/backup.rs::missing_credentials` |
+| Cluster snapshot to object storage | `tidedb-cli/tests/backup.rs::cluster_snapshot_to_object_storage` (an in-process S3 server that verifies every signature); `scripts/check-backup.sh` (VersityGW) |
+| Restore into a new cluster | `tidedb-cli/tests/backup.rs::restore_into_a_new_cluster` |
+| Damaged backup refused | `tidedb-cli/tests/backup.rs::damaged_backup_is_refused` |
+| Verification finds changed keys | `tidedb-cli/tests/backup.rs::verification_finds_changed_keys` |
+
+### container-image, test-vm (backup additions)
+
+| Scenario | Verification |
+|---|---|
+| HTTPS client for object storage | `scripts/check-image.sh` (step 7) |
+| Backup check in the VM | `scripts/check-backup.sh` (`scripts/vm-check backup`) |

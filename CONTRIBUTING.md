@@ -25,6 +25,7 @@ scripts/dev                              # a shell; then scripts/cluster.sh up f
 | `crates/tidedb-operator/` | `scripts/dev cargo test -p tidedb-operator` (decision rules, the operator against real nodes, health endpoints, the flag table in docs/deployment.md); after changing the resource's types, regenerate the chart's CRD with `scripts/dev cargo run -q -p tidedb-operator -- crd > deploy/helm/tidedb/crds/tidedbclusters.yaml`; then `scripts/vm-check k8s-secure` |
 | TLS (`tls.rs`, `http.rs`, `transport.rs`, the CLI's TLS) | `scripts/dev cargo test -p tidedb-node --test tls` and `-p tidedb-cli`; images: `scripts/check-image.sh` step 5 |
 | Authentication (`auth.rs`, the CLI's tokens) | `scripts/dev cargo test -p tidedb-node --test auth --test process` and `-p tidedb-cli` |
+| Backups (`snapshot.rs`, `backup.rs`, `s3.rs`, the engine's snapshots) | `scripts/dev cargo test -p tidedb-storage --lib snapshot`, `-p tidedb-node --test backups` and `-p tidedb-cli --test backup`; then `scripts/vm-check backup` (a real S3-compatible server) |
 | Replication, membership or repair | `scripts/dev cargo test -p tidedb-node --test chaos -- --ignored` |
 
 CI runs all of this on every pull request (see `.github/workflows/ci.yml`).

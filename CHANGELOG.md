@@ -5,6 +5,26 @@ and the project uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Backups and restore.** `tidedb cluster snapshot --to DIR|s3://BUCKET/PREFIX` takes a
+  snapshot on every node (a memtable flush plus hard links of the SSTables, no copy on the
+  node), copies the files to a directory or S3-compatible object storage (AWS Signature
+  Version 4, `AWS_*` credentials, `--s3-endpoint`) and writes `backup.json` with every file's
+  size and SHA-256 last. It holds every write acknowledged before it started and refuses to run
+  with a member down. `tidedb restore --from ...` checks every file, merges the snapshots of all
+  nodes, loads the records with their timestamps into a cluster of any size and reads every key
+  back (`--verify-only`, `--no-verify`, `--work-dir`).
+- **API:** `POST`, `GET` and `DELETE` under `/v1/admin/snapshots` (take, list, download, delete
+  node snapshots) and `POST /v1/admin/load` (records with their timestamps), for the `admin`
+  role; the new error code `conflict` (409).
+- `scripts/vm-check backup` backs up a cluster from the image to VersityGW and restores it into a
+  new cluster.
+
+### Changed
+
+- The image contains Debian's CA certificates, so the CLI in it can reach HTTPS object storage.
+
 ## [0.2.0] - 2026-12-15
 
 ### Added
