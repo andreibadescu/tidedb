@@ -8,7 +8,7 @@
 
 ## 2. CLI
 
-- [ ] 2.1 Add `TIDEDB_TOKEN` and `--token-file` (also for the benchmark), the 401 hint, `tidedb token create` and `tidedb metrics`, and a test for the `--days` bounds; verify with CLI process tests
+- [x] 2.1 Add `TIDEDB_TOKEN` and `--token-file` (also for the benchmark), the 401 hint, `tidedb token create` and `tidedb metrics`, and a test for the `--days` bounds; verify with CLI process tests
 
 ## 3. Chart and end-to-end test
 

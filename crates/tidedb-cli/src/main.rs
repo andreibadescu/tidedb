@@ -4,6 +4,7 @@
 
 mod bench;
 mod certs;
+mod token;
 
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -44,6 +45,11 @@ struct Cli {
     #[arg(long, global = true, env = "TIDEDB_CA_CERT")]
     ca_cert: Option<PathBuf>,
 
+    /// File with the token to send to nodes that require one. Alternatively set TIDEDB_TOKEN to
+    /// the token itself (not both).
+    #[arg(long, global = true, env = "TIDEDB_TOKEN_FILE")]
+    token_file: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -83,9 +89,14 @@ enum Command {
     Health,
     /// Run a load test and report throughput and latency percentiles.
     Bench(bench::BenchArgs),
+    /// Print the node's Prometheus metrics.
+    Metrics,
     /// Create a CA and node certificates for TLS (no node needed).
     #[command(subcommand)]
     Certs(certs::CertsCommand),
+    /// Create tokens for nodes started with --auth-tokens (no node needed).
+    #[command(subcommand)]
+    Token(token::TokenCommand),
 }
 
 #[derive(Subcommand)]
@@ -137,19 +148,50 @@ pub fn base_url(node: &str) -> String {
     }
 }
 
+/// The token to send: `TIDEDB_TOKEN`, or the content of `--token-file`, without surrounding
+/// whitespace. Both at once is an error, so a stale variable never silently wins.
+pub fn token(token_file: Option<&Path>) -> anyhow::Result<Option<String>> {
+    let from_env = std::env::var("TIDEDB_TOKEN").ok().filter(|t| !t.is_empty());
+    match (from_env, token_file) {
+        (Some(_), Some(_)) => {
+            anyhow::bail!("set either TIDEDB_TOKEN or --token-file (TIDEDB_TOKEN_FILE), not both")
+        }
+        (Some(t), None) => Ok(Some(t.trim().to_string())),
+        (None, Some(path)) => {
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("cannot read --token-file {}", path.display()))?;
+            let t = text.trim();
+            anyhow::ensure!(!t.is_empty(), "--token-file {} is empty", path.display());
+            Ok(Some(t.to_string()))
+        }
+        (None, None) => Ok(None),
+    }
+}
+
 /// An HTTP client builder for the given base URLs. A client that only talks plain HTTP gets a
 /// TLS configuration that trusts nothing, so it never loads the system's certificates (the
 /// container image has none). HTTPS verifies servers against the system's certificates plus
-/// the CA certificates in `ca_cert`.
+/// the CA certificates in `ca_cert`. With a token, every request carries
+/// `Authorization: Bearer <token>`.
 pub fn http_builder(
     bases: &[String],
     ca_cert: Option<&Path>,
+    token: Option<&str>,
 ) -> anyhow::Result<reqwest::ClientBuilder> {
     // reqwest is built without a default TLS provider; use ring, like the server. rustls marks
     // ring deprecated for its lack of post-quantum key exchange (see the add-tls design).
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let builder = reqwest::Client::builder();
+    let mut builder = reqwest::Client::builder();
+    if let Some(token) = token {
+        let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+            .context("the token contains characters that cannot be sent in a header")?;
+        // Never shown in debug output or logs.
+        value.set_sensitive(true);
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::AUTHORIZATION, value);
+        builder = builder.default_headers(headers);
+    }
     if !bases.iter().any(|b| b.starts_with("https://")) {
         let plain = rustls::ClientConfig::builder()
             .with_root_certificates(rustls::RootCertStore::empty())
@@ -206,6 +248,8 @@ pub fn kv_url(base: &str, key: &str, consistency: Option<&str>) -> String {
 struct Api {
     http: reqwest::Client,
     base: String,
+    /// Whether a token was sent, for the hint on a 401 answer.
+    has_token: bool,
 }
 
 impl Api {
@@ -230,9 +274,21 @@ impl Api {
             .send(self.http.post(format!("{}{path}", self.base)))
             .await?;
         if status >= 400 {
-            return Err(api_error(status, &body));
+            return Err(self.error(status, &body));
         }
         Ok(serde_json::from_slice(&body)?)
+    }
+
+    /// The node's error answer as an error, with a hint on how to fix a 401.
+    fn error(&self, status: u16, body: &[u8]) -> anyhow::Error {
+        let e = api_error(status, body);
+        match (status, self.has_token) {
+            (401, false) => {
+                e.context("this node requires a token: set TIDEDB_TOKEN or --token-file")
+            }
+            (401, true) => e.context("the node did not accept the token"),
+            _ => e,
+        }
     }
 }
 
@@ -257,20 +313,23 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
     let ca_cert = cli.ca_cert.as_deref();
     let command = match cli.command {
         Command::Certs(cmd) => return certs::run(cmd).map(|()| Outcome::Ok),
-        Command::Bench(args) => {
-            bench::run(args, &cli.node, ca_cert, timeout).await?;
-            return Ok(Outcome::Ok);
-        }
+        Command::Token(cmd) => return token::run(cmd).map(|()| Outcome::Ok),
         other => other,
     };
+    let token = token(cli.token_file.as_deref())?;
+    if let Command::Bench(args) = command {
+        bench::run(args, &cli.node, ca_cert, token.as_deref(), timeout).await?;
+        return Ok(Outcome::Ok);
+    }
     let http = build_client(
-        http_builder(std::slice::from_ref(&base), ca_cert)?
+        http_builder(std::slice::from_ref(&base), ca_cert, token.as_deref())?
             .timeout(timeout)
             .connect_timeout(Duration::from_secs(3)),
     )?;
     let api = Api {
         http,
         base: base.clone(),
+        has_token: token.is_some(),
     };
     match command {
         Command::Put { key, value, level } => {
@@ -291,7 +350,7 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
                 )
                 .await?;
             if status >= 400 {
-                return Err(api_error(status, &body));
+                return Err(api.error(status, &body));
             }
             let resp: serde_json::Value = serde_json::from_slice(&body)?;
             eprintln!(
@@ -318,7 +377,7 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
                     Ok(Outcome::Ok)
                 }
                 404 => Ok(Outcome::NotFound(format!("not found: {key}"))),
-                _ => Err(api_error(status, &body)),
+                _ => Err(api.error(status, &body)),
             }
         }
         Command::Delete { key, level } => {
@@ -329,7 +388,7 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
                 )
                 .await?;
             if status >= 400 {
-                return Err(api_error(status, &body));
+                return Err(api.error(status, &body));
             }
             eprintln!("ok: deleted {key}");
             Ok(Outcome::Ok)
@@ -347,7 +406,17 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
                 Err(anyhow!("node at {base} is not ready (HTTP {status})"))
             }
         }
-        Command::Bench(_) | Command::Certs(_) => unreachable!("handled above"),
+        Command::Metrics => {
+            let (status, body) = api.send(api.http.get(format!("{base}/metrics"))).await?;
+            if status != 200 {
+                return Err(api.error(status, &body));
+            }
+            std::io::stdout().lock().write_all(&body)?;
+            Ok(Outcome::Ok)
+        }
+        Command::Bench(_) | Command::Certs(_) | Command::Token(_) => {
+            unreachable!("handled above")
+        }
     }
 }
 
@@ -358,7 +427,7 @@ async fn cluster(api: &Api, cmd: ClusterCommand) -> anyhow::Result<Outcome> {
                 .send(api.http.get(format!("{}/v1/cluster", api.base)))
                 .await?;
             if status >= 400 {
-                return Err(api_error(status, &body));
+                return Err(api.error(status, &body));
             }
             if json {
                 println!("{}", String::from_utf8_lossy(&body));

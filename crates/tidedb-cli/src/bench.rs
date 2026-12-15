@@ -50,6 +50,7 @@ pub async fn run(
     args: BenchArgs,
     default_node: &str,
     ca_cert: Option<&Path>,
+    token: Option<&str>,
     timeout: Duration,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
@@ -67,7 +68,7 @@ pub async fn run(
     };
     let keys = args.keys.unwrap_or(args.ops).max(1);
     let http = build_client(
-        http_builder(&nodes, ca_cert)?
+        http_builder(&nodes, ca_cert, token)?
             .timeout(timeout)
             .pool_max_idle_per_host(args.concurrency)
             .tcp_nodelay(true),

@@ -87,12 +87,24 @@ struct Out {
 }
 
 async fn tidedb(node: &str, args: &[&str], stdin: Option<&[u8]>) -> Out {
+    tidedb_env(node, args, stdin, &[]).await
+}
+
+/// Like `tidedb`, with extra environment variables. Variables the CLI reads are removed first,
+/// so the caller's environment never leaks into a test.
+async fn tidedb_env(node: &str, args: &[&str], stdin: Option<&[u8]>, env: &[(&str, &str)]) -> Out {
     let mut cmd = Command::new(BIN);
-    cmd.arg("--node")
-        .arg(node)
-        .args(args)
-        .env_remove("TIDEDB_NODE")
-        .env_remove("TIDEDB_CA_CERT");
+    cmd.arg("--node").arg(node).args(args);
+    for var in [
+        "TIDEDB_NODE",
+        "TIDEDB_CA_CERT",
+        "TIDEDB_TOKEN",
+        "TIDEDB_TOKEN_FILE",
+        "TIDEDB_TIMEOUT_MS",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd.envs(env.iter().copied());
     cmd.stdin(if stdin.is_some() {
         Stdio::piped()
     } else {
@@ -417,5 +429,214 @@ async fn certificates_from_tidedb_certs_form_a_tls_cluster() {
     let out = tidedb(&node(2), &["--ca-cert", ca, "cluster", "status"], None).await;
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert_eq!(out.stdout.matches(" up ").count(), 3, "{}", out.stdout);
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn certificate_validity_must_be_between_1_and_36500_days() {
+    let dir = tempfile::tempdir().unwrap();
+    for days in ["0", "36501"] {
+        let out_dir = dir.path().join(format!("ca-{days}"));
+        let out = certs(&["ca", "--out", out_dir.to_str().unwrap(), "--days", days]).await;
+        assert_eq!(out.code, 1, "--days {days}");
+        assert!(
+            out.stderr.contains("--days must be between 1 and 36500"),
+            "{}",
+            out.stderr
+        );
+        assert!(!out_dir.exists(), "--days {days} wrote {out_dir:?}");
+    }
+    for days in ["1", "36500"] {
+        let out_dir = dir.path().join(format!("ca-{days}"));
+        let d = out_dir.to_str().unwrap();
+        let out = certs(&["ca", "--out", d, "--days", days]).await;
+        assert_eq!(out.code, 0, "--days {days}: {}", out.stderr);
+        let out = certs(&[
+            "node",
+            "--ca",
+            d,
+            "--out",
+            d,
+            "--name",
+            "n",
+            "--host",
+            "127.0.0.1",
+            "--days",
+            days,
+        ])
+        .await;
+        assert_eq!(out.code, 0, "--days {days}: {}", out.stderr);
+    }
+    let d = dir.path().join("ca-1");
+    let d = d.to_str().unwrap();
+    let out = certs(&[
+        "node",
+        "--ca",
+        d,
+        "--out",
+        d,
+        "--name",
+        "zero",
+        "--host",
+        "127.0.0.1",
+        "--days",
+        "0",
+    ])
+    .await;
+    assert_eq!(out.code, 1);
+    assert!(
+        out.stderr.contains("--days must be between 1 and 36500"),
+        "{}",
+        out.stderr
+    );
+    assert!(!dir.path().join("ca-1/zero.key").exists());
+    assert!(!dir.path().join("ca-1/zero.crt").exists());
+}
+
+/// Writes a token file with one token per role (the token is `t-<role>`) and returns its path.
+fn token_file(dir: &Path, roles: &[&str]) -> std::path::PathBuf {
+    let path = dir.join("tokens");
+    let lines: String = roles
+        .iter()
+        .map(|r| {
+            let hash = tidedb_node::auth::hash_field(&format!("t-{r}"));
+            format!("{r} {r} {hash}\n")
+        })
+        .collect();
+    std::fs::write(&path, lines).unwrap();
+    path
+}
+
+#[tokio::test]
+async fn cli_with_a_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = token_file(dir.path(), &["write"]);
+    let c = Cluster::start_with(1, |_, cfg| cfg.auth_tokens = Some(tokens.clone())).await;
+    let node = c.addr(0);
+    let out = tidedb_env(
+        &node,
+        &["put", "k", "v"],
+        None,
+        &[("TIDEDB_TOKEN", "t-write")],
+    )
+    .await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let file = dir.path().join("my.token");
+    std::fs::write(&file, "t-write\n").unwrap();
+    let file = file.to_str().unwrap();
+    let out = tidedb(&node, &["--token-file", file, "get", "k"], None).await;
+    assert_eq!((out.code, out.stdout.as_str()), (0, "v"), "{}", out.stderr);
+    let out = tidedb_env(&node, &["get", "k"], None, &[("TIDEDB_TOKEN_FILE", file)]).await;
+    assert_eq!((out.code, out.stdout.as_str()), (0, "v"), "{}", out.stderr);
+
+    // Without a token: refused, with a hint.
+    let out = tidedb(&node, &["get", "k"], None).await;
+    assert_eq!(out.code, 1);
+    assert!(
+        out.stderr.contains("unauthorized (401)") && out.stderr.contains("TIDEDB_TOKEN"),
+        "{}",
+        out.stderr
+    );
+    // A wrong token, and too low a role.
+    let out = tidedb_env(&node, &["get", "k"], None, &[("TIDEDB_TOKEN", "t-guess")]).await;
+    assert_eq!(out.code, 1);
+    assert!(
+        out.stderr.contains("did not accept the token") && out.stderr.contains("invalid token"),
+        "{}",
+        out.stderr
+    );
+    let out = tidedb(&node, &["--token-file", file, "cluster", "repair"], None).await;
+    assert_eq!(out.code, 1);
+    assert!(out.stderr.contains("forbidden (403)"), "{}", out.stderr);
+    // Both sources at once: refused before any request.
+    let out = tidedb_env(
+        &node,
+        &["--token-file", file, "get", "k"],
+        None,
+        &[("TIDEDB_TOKEN", "t-write")],
+    )
+    .await;
+    assert_eq!(out.code, 1);
+    assert!(out.stderr.contains("not both"), "{}", out.stderr);
+    // The benchmark sends the token too.
+    let out = tidedb_env(
+        &node,
+        &["bench", "--ops", "50", "--concurrency", "2"],
+        None,
+        &[("TIDEDB_TOKEN", "t-write")],
+    )
+    .await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(
+        out.stdout
+            .lines()
+            .any(|l| l.split_whitespace().eq(["errors:", "0"])),
+        "{}",
+        out.stdout
+    );
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn token_for_a_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("app.token");
+    let f = file.to_str().unwrap();
+    let create = [
+        "token", "create", "--name", "app", "--role", "write", "--out", f,
+    ];
+    let out = tidedb("127.0.0.1:1", &create, None).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let token = std::fs::read_to_string(&file).unwrap().trim().to_string();
+    assert!(token.starts_with("tdb_") && token.len() == 68, "{token}");
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert!(!out.stdout.contains(&token) && !out.stderr.contains(&token));
+    let line = out.stdout.trim().to_string();
+    assert_eq!(
+        line,
+        format!("app write {}", tidedb_node::auth::hash_field(&token))
+    );
+
+    // The printed line is all a node needs.
+    let tokens = dir.path().join("tokens");
+    std::fs::write(&tokens, format!("{line}\n")).unwrap();
+    let c = Cluster::start_with(1, |_, cfg| cfg.auth_tokens = Some(tokens.clone())).await;
+    let node = c.addr(0);
+    let out = tidedb(&node, &["--token-file", f, "put", "k", "v"], None).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let out = tidedb(&node, &["--token-file", f, "cluster", "repair"], None).await;
+    assert_eq!(out.code, 1, "a write token cannot run repairs");
+    assert!(out.stderr.contains("needs admin"), "{}", out.stderr);
+
+    // Never overwritten.
+    let out = tidedb("127.0.0.1:1", &create, None).await;
+    assert_eq!(out.code, 1);
+    assert!(out.stderr.contains("already exists"), "{}", out.stderr);
+    assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), token);
+    let bad = [
+        "token", "create", "--name", "a b", "--role", "read", "--out", "/tmp/x",
+    ];
+    assert_eq!(tidedb("127.0.0.1:1", &bad, None).await.code, 1);
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn metrics_command_prints_the_exposition() {
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = token_file(dir.path(), &["monitor"]);
+    let c = Cluster::start_with(1, |_, cfg| cfg.auth_tokens = Some(tokens.clone())).await;
+    let node = c.addr(0);
+    let out = tidedb_env(&node, &["metrics"], None, &[("TIDEDB_TOKEN", "t-monitor")]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(
+        out.stdout.contains("# TYPE tidedb_ready gauge"),
+        "{}",
+        out.stdout
+    );
+    assert!(out.stdout.contains("\ntidedb_ready 1\n"), "{}", out.stdout);
+    let out = tidedb(&node, &["metrics"], None).await;
+    assert_eq!(out.code, 1);
+    assert!(out.stderr.contains("unauthorized"), "{}", out.stderr);
     c.shutdown().await;
 }
