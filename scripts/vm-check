@@ -3,8 +3,9 @@
 #   scripts/vm-check compose | k8s | k8s-secure | all [--keep]
 #   compose     scripts/check-compose.sh: 3 nodes, Prometheus and Grafana, failure demo, alert
 #   k8s         scripts/k8s-e2e.sh: the Helm chart on kind (failures, rolling restart, scaling)
-#   k8s-secure  scripts/k8s-e2e.sh --tls --auth: the same with tls.enabled=true (HTTPS and
-#               mutual TLS) and auth.enabled=true (tokens)
+#   k8s-secure  scripts/k8s-e2e.sh --tls --auth --operator: the same with tls.enabled=true
+#               (HTTPS and mutual TLS), auth.enabled=true (tokens) and operator.enabled=true
+#               (scaling with helm upgrade alone)
 #   all         all three
 # Takes the test-VM lock, builds tidedb:e2e in the default Colima VM, creates the test VM,
 # loads the image and the tracked files, runs the checks there, then deletes the VM and
@@ -67,8 +68,8 @@ if [ "$what" = k8s ] || [ "$what" = all ]; then
     scripts/vm ssh sh -c 'cd "$HOME/tidedb" && scripts/k8s-e2e.sh --skip-build' </dev/null
 fi
 if [ "$what" = k8s-secure ] || [ "$what" = all ]; then
-    echo "==> kind end-to-end test with TLS and authentication in the test VM" >&2
+    echo "==> kind end-to-end test with TLS, authentication and the operator in the test VM" >&2
     # shellcheck disable=SC2016 # Expands inside the VM.
-    scripts/vm ssh sh -c 'cd "$HOME/tidedb" && scripts/k8s-e2e.sh --skip-build --tls --auth' </dev/null
+    scripts/vm ssh sh -c 'cd "$HOME/tidedb" && scripts/k8s-e2e.sh --skip-build --tls --auth --operator' </dev/null
 fi
 echo "==> all requested checks passed in the test VM" >&2

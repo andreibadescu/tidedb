@@ -1,7 +1,8 @@
 # CI/CD for TideDB.
 #
 #   pull requests and pushes: quality gates, image build + vulnerability scan, Helm lint,
-#                             end-to-end test on kind (plain and with TLS)
+#                             end-to-end test on kind (plain, and with TLS, authentication and
+#                             the operator)
 #   pushes to main and v* tags: also publish the image to GitHub Container Registry
 #   nightly (and on demand): chaos test
 #
@@ -144,7 +145,7 @@ jobs:
           sbom: true
 
   e2e:
-    name: End-to-end on kind${{ matrix.secure && ' with TLS and authentication' || '' }}
+    name: End-to-end on kind${{ matrix.secure && ' with TLS, authentication and the operator' || '' }}
     if: github.event_name != 'schedule'
     needs: [check, helm]
     runs-on: ubuntu-24.04
@@ -173,13 +174,15 @@ jobs:
           node_image: ${{ env.KIND_NODE_IMAGE }}
           cluster_name: tidedb-e2e
       - name: End-to-end test
-        run: KIND_CLUSTER=tidedb-e2e scripts/k8s-e2e.sh --reuse-cluster --skip-build ${{ matrix.secure && '--tls --auth' || '' }}
+        run: KIND_CLUSTER=tidedb-e2e scripts/k8s-e2e.sh --reuse-cluster --skip-build ${{ matrix.secure && '--tls --auth --operator' || '' }}
       - name: Diagnostics
         if: failure()
         run: |
           kubectl -n tidedb-e2e get pods -o wide || true
           kubectl -n tidedb-e2e describe pods || true
           kubectl -n tidedb-e2e logs -l app.kubernetes.io/name=tidedb --tail=200 --prefix || true
+          kubectl -n tidedb-e2e get tidedbclusters -o yaml || true
+          kubectl -n tidedb-e2e logs -l app.kubernetes.io/name=tidedb-operator --tail=200 --prefix || true
 
   chaos:
     name: Chaos test

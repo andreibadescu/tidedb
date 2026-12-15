@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 # End-to-end test of the TideDB Helm chart on a local kind cluster.
 #
-#   scripts/k8s-e2e.sh [--reuse-cluster] [--keep] [--skip-build] [--tls] [--auth]
+#   scripts/k8s-e2e.sh [--reuse-cluster] [--keep] [--skip-build] [--tls] [--auth] [--operator]
 #
 #   --reuse-cluster  use the current kubectl context instead of creating a kind cluster (CI)
 #   --keep           leave the cluster running afterwards
 #   --skip-build     use an existing tidedb:e2e image
 #   --tls            install with tls.enabled=true: every step talks HTTPS to the nodes
 #   --auth           install with auth.enabled=true: every step sends a token
+#   --operator       install with operator.enabled=true: scale with helm upgrade alone
 #
 # Steps: build the image, load it into kind, install the chart, run `helm test`, then check
 # reads and writes through the Service, (with --auth) refused requests and a token added
 # without restarts, recovery from a deleted pod, a rolling restart under load, scaling out to 4
-# and back in to 3, and the metrics of every pod (read with `tidedb metrics` inside the pods).
+# and back in to 3 (with the scale-down script, or with --operator through helm upgrade while a
+# client writes), and the metrics of every pod (read with `tidedb metrics` inside the pods).
 # The single-quoted scripts run inside the client pod and expand there.
 # shellcheck disable=SC2016
 set -euo pipefail
@@ -24,7 +26,7 @@ NODE_IMAGE=${KIND_NODE_IMAGE:-kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf9
 NS=tidedb-e2e
 RELEASE=tidedb
 IMAGE=tidedb:e2e
-REUSE=false KEEP=false BUILD=true TLS=false AUTH=false
+REUSE=false KEEP=false BUILD=true TLS=false AUTH=false OPERATOR=false
 for arg in "$@"; do
   case $arg in
     --reuse-cluster) REUSE=true ;;
@@ -32,7 +34,8 @@ for arg in "$@"; do
     --skip-build) BUILD=false ;;
     --tls) TLS=true ;;
     --auth) AUTH=true ;;
-    *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    --operator) OPERATOR=true ;;
+    *) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
 done
 SCHEME=http
@@ -42,7 +45,15 @@ NODE=$SCHEME://$RELEASE:7070
 
 STARTED=$(date +%s)
 step() { printf '\n==> [%3ss] %s\n' "$(($(date +%s) - STARTED))" "$*"; }
-fail() { echo "FAIL: $*" >&2; k get pods -o wide >&2 || true; exit 1; }
+fail() {
+  echo "FAIL: $*" >&2
+  k get pods -o wide >&2 || true
+  if $OPERATOR; then
+    k get tidedbcluster "$RELEASE" -o yaml >&2 || true
+    k logs "deployment/$RELEASE-operator" --tail 50 >&2 || true
+  fi
+  exit 1
+}
 k() { kubectl -n "$NS" "$@"; }
 cli() { k exec tidedb-client -- tidedb --node "$NODE" "$@"; }
 members() { # number of members with the given status, as seen through the Service
@@ -79,12 +90,12 @@ if ! $REUSE || kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
   kind load docker-image "$IMAGE" --name "$CLUSTER" >/dev/null
 fi
 
-step "install the chart (3 replicas, NetworkPolicy on, TLS $TLS, authentication $AUTH)"
+step "install the chart (3 replicas, NetworkPolicy on, TLS $TLS, authentication $AUTH, operator $OPERATOR)"
 kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 helm upgrade --install "$RELEASE" deploy/helm/tidedb -n "$NS" --wait --timeout 5m \
   --set image.repository=tidedb --set image.tag=e2e --set image.pullPolicy=Never \
   --set networkPolicy.enabled=true --set resources.requests.cpu=50m --set tls.enabled="$TLS" \
-  --set auth.enabled="$AUTH"
+  --set auth.enabled="$AUTH" --set operator.enabled="$OPERATOR"
 k get pods -o wide
 if $TLS; then
   # The generated Secret must survive every later upgrade unchanged.
@@ -104,7 +115,7 @@ k wait --for=condition=Ready pod/tidedb-client --timeout 120s >/dev/null
 if $AUTH; then
   for role in admin monitor; do
     k get secret "$RELEASE-auth" -o jsonpath="{.data.$role-token}" | base64 -d |
-      k exec -i tidedb-client -- sh -c "cat > /tmp/$role.token"
+      k exec -i tidedb-client -- sh -c "umask 077 && cat > /tmp/$role.token"
   done
 fi
 if $TLS; then
@@ -117,6 +128,23 @@ cli cluster status
 cli put e2e:hello world --consistency all >/dev/null 2>&1
 [[ $(cli get e2e:hello --consistency all) == world ]] || fail "put/get through the Service"
 echo "put/get through the Service: ok"
+
+# The TideDBCluster's phase, replica count and the pod being removed (empty when none).
+cluster_state() { k get tidedbcluster "$RELEASE" -o jsonpath='{.status.phase} {.status.replicas} {.status.decommissioning.pod}'; }
+wait_cluster() { # "phase replicas" timeout_s
+  for _ in $(seq 1 "$2"); do [[ $(cluster_state 2>/dev/null) == "$1 " ]] && return 0; sleep 1; done
+  fail "expected the TideDBCluster to be '$1', got '$(cluster_state)'"
+}
+if $OPERATOR; then
+  step "operator"
+  k rollout status "deployment/$RELEASE-operator" --timeout 120s
+  wait_cluster "Stable 3" 60
+  k get tidedbcluster "$RELEASE"
+  refused=$(k patch tidedbcluster "$RELEASE" --type merge -p '{"spec":{"replicas":0}}' --dry-run=server 2>&1) &&
+    fail "the API server accepted replicas: 0"
+  grep -q "should be greater than or equal to 1" <<<"$refused" || fail "replicas: 0 refused for another reason: $refused"
+  echo "replicas: 0 refused by the API server ($(grep -o 'spec.replicas[^"]*' <<<"$refused" | head -1))"
+fi
 
 if $AUTH; then
   step "authentication"
@@ -209,12 +237,51 @@ wait_members up 3 60
 
 step "scale out to 4"
 helm upgrade "$RELEASE" deploy/helm/tidedb -n "$NS" --reuse-values --set replicaCount=4 --wait --timeout 5m >/dev/null
-wait_members up 4 60
+wait_members up 4 120
+$OPERATOR && wait_cluster "Stable 4" 120
 cli cluster status
 
-step "scale in to 3 (decommission first)"
-scripts/k8s-scale-down.sh "$RELEASE" 3 -n "$NS"
-helm upgrade "$RELEASE" deploy/helm/tidedb -n "$NS" --reuse-values --set replicaCount=3 --wait --timeout 5m >/dev/null
+if $OPERATOR; then
+  step "scale in to 3 with helm upgrade alone (the operator decommissions first), while writing"
+  k exec tidedb-client -- sh -c 'rm -f /tmp/stop /tmp/acked; i=0; failed=0
+    while [ ! -f /tmp/stop ]; do i=$((i+1))
+      if tidedb --node '"$NODE"' put scalein-$i v$i --consistency quorum 2>/dev/null; then echo scalein-$i >> /tmp/acked; else failed=$((failed+1)); fi
+      sleep 0.02
+    done; echo "writes attempted: $i, failed: $failed" > /tmp/writer.log' &
+  WRITER=$!
+  sleep 2
+  started=$(date +%s)
+  helm upgrade "$RELEASE" deploy/helm/tidedb -n "$NS" --reuse-values --set replicaCount=3 --wait --timeout 5m >/dev/null
+  # Helm applied the live replica count, so it did not remove the pod itself.
+  manifest=$(helm get manifest "$RELEASE" -n "$NS")
+  applied() { awk -v k="kind: $1" 'BEGIN { RS = "\n---\n" } index("\n" $0 "\n", "\n" k "\n")' <<<"$manifest" | grep -m1 '^  replicas:'; }
+  [[ $(applied StatefulSet) == "  replicas: 4" && $(applied TideDBCluster) == "  replicas: 3" ]] ||
+    fail "helm applied StatefulSet '$(applied StatefulSet)' and TideDBCluster '$(applied TideDBCluster)'"
+  echo "helm applied: StatefulSet replicas 4 (the live count), TideDBCluster replicas 3"
+  wait_cluster "Stable 3" 300
+  echo "scaled in by the operator in $(($(date +%s) - started)) s"
+  k exec tidedb-client -- touch /tmp/stop
+  wait $WRITER || true
+  k exec tidedb-client -- cat /tmp/writer.log
+  k exec tidedb-client -- cat /tmp/writer.log | grep -q "failed: 0$" || fail "writes failed during the scale-in"
+  missing=$(k exec tidedb-client -- sh -c 'm=0; while read key; do [ "$(tidedb --node '"$NODE"' get $key --consistency quorum 2>/dev/null)" = "v${key#scalein-}" ] || m=$((m+1)); done < /tmp/acked; echo $m')
+  echo "acknowledged writes during the scale-in: $(k exec tidedb-client -- sh -c 'wc -l < /tmp/acked'), missing afterwards: $missing"
+  [[ $missing == 0 ]] || fail "$missing acknowledged writes lost during the scale-in"
+  k wait --for=delete "pvc/data-$RELEASE-3" --timeout 120s >/dev/null 2>&1 || true
+  if k get pvc "data-$RELEASE-3" >/dev/null 2>&1; then fail "the volume claim of $RELEASE-3 was not deleted"; fi
+  echo "volume claim data-$RELEASE-3 deleted; claims left: $(k get pvc -o name | tr '\n' ' ')"
+  events=$(k get events --field-selector "involvedObject.kind=TideDBCluster,involvedObject.name=$RELEASE" \
+    --sort-by .metadata.creationTimestamp -o custom-columns=REASON:.reason,MESSAGE:.message --no-headers)
+  echo "$events"
+  for reason in Decommissioning PodRemoved VolumeClaimDeleted Decommissioned; do
+    grep -q "^$reason " <<<"$events" || fail "no $reason event on the TideDBCluster"
+  done
+  k get tidedbcluster "$RELEASE"
+else
+  step "scale in to 3 (decommission first)"
+  scripts/k8s-scale-down.sh "$RELEASE" 3 -n "$NS"
+  helm upgrade "$RELEASE" deploy/helm/tidedb -n "$NS" --reuse-values --set replicaCount=3 --wait --timeout 5m >/dev/null
+fi
 wait_members up 3 60
 [[ $(members left) == 1 ]] || fail "the removed node should be listed as left"
 cli cluster status
