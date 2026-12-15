@@ -8,6 +8,7 @@
 //! restarted at any point.
 
 pub mod crd;
+pub mod health;
 pub mod k8s;
 pub mod nodes;
 pub mod plan;

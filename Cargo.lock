@@ -2637,6 +2637,7 @@ name = "tidedb-operator"
 version = "0.1.1"
 dependencies = [
  "anyhow",
+ "axum",
  "clap",
  "futures",
  "k8s-openapi",

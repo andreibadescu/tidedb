@@ -7,8 +7,8 @@
 //!    (`left`: lower the replica count to the pod's ordinal; `leaving`: wait; `up`: send the
 //!    decommission request, retry a failed one after a delay ([`RETRY_AFTER`]), or cancel the scale-in if
 //!    `spec.replicas` went back up; anything else: wait and say why).
-//! 2. The recorded pod is gone from the StatefulSet: delete its volume claim, then clear the
-//!    record.
+//! 2. The recorded pod is gone from the StatefulSet: delete its volume claims (one per claim
+//!    template, one per pass), then clear the record.
 //! 3. A claim above the replica count is still being deleted: wait.
 //! 4. `spec.replicas` is above the replica count: raise it.
 //! 5. `spec.replicas` is below it: if the gates hold, record the highest pod and its node.
@@ -35,9 +35,13 @@ pub struct StatefulSetView {
     pub settled: bool,
     /// The pods' label selector, as `key=value,...`.
     pub selector: String,
+    /// `metadata.resourceVersion`: a scale is refused if the StatefulSet changed since.
+    pub resource_version: String,
+    /// The names of `spec.volumeClaimTemplates`: a pod's claims are `<template>-<sts>-<ordinal>`.
+    pub claim_templates: Vec<String>,
 }
 
-/// A volume claim of the StatefulSet (`data-<statefulset>-<ordinal>`).
+/// A volume claim of a StatefulSet pod (`<template>-<statefulset>-<ordinal>`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Claim {
     pub name: String,
@@ -84,7 +88,7 @@ pub enum Step {
     Send,
     /// Delete this volume claim.
     DeleteClaim(String),
-    /// The recorded pod and its claim are gone: clear the record.
+    /// The recorded pod and its claims are gone: clear the record.
     Finish,
     /// `spec.replicas` went back up before the node started leaving: clear the record.
     Cancel,
@@ -149,10 +153,15 @@ pub fn decide(o: &Observed) -> Step {
 fn follow(o: &Observed, d: &Decommissioning) -> Step {
     let pod = &d.pod;
     if d.ordinal >= o.sts.replicas {
-        let claim = format!("data-{}-{}", o.statefulset, d.ordinal);
-        return match o.claims.iter().find(|c| c.name == claim) {
-            Some(c) if !c.terminating => Step::DeleteClaim(claim),
-            _ => Step::Finish,
+        // Every claim of the removed pod, one per pass; claims already being deleted go on
+        // their own once the pod is gone.
+        return match o
+            .claims
+            .iter()
+            .find(|c| c.ordinal == d.ordinal && !c.terminating)
+        {
+            Some(c) => Step::DeleteClaim(c.name.clone()),
+            None => Step::Finish,
         };
     }
     let node = short(&d.node_id);
@@ -300,12 +309,18 @@ mod tests {
             ready_replicas: ready,
             settled: true,
             selector: "app=tidedb".into(),
+            resource_version: "1".into(),
+            claim_templates: vec!["data".into()],
         }
     }
 
     fn claim(ordinal: i32, terminating: bool) -> Claim {
+        named_claim("data", ordinal, terminating)
+    }
+
+    fn named_claim(template: &str, ordinal: i32, terminating: bool) -> Claim {
         Claim {
-            name: format!("data-{STS}-{ordinal}"),
+            name: format!("{template}-{STS}-{ordinal}"),
             ordinal,
             terminating,
         }
@@ -598,6 +613,27 @@ mod tests {
         assert_eq!(c.decide(), Step::Finish);
         // The member list is not needed for this.
         c.members = Err("refused".into());
+        assert_eq!(c.decide(), Step::Finish);
+    }
+
+    #[test]
+    fn every_claim_of_the_removed_pod_is_deleted() {
+        // Two claim templates: both claims of tidedb-3 go, one per pass, and no other claim.
+        let mut c = Case::new(3, sts(3, 3), up(3));
+        c.record = Some(record(3));
+        c.claims = vec![
+            named_claim("logs", 2, false),
+            named_claim("logs", 3, false),
+            named_claim("store", 2, false),
+            named_claim("store", 3, false),
+        ];
+        assert_eq!(c.decide(), Step::DeleteClaim("logs-tidedb-3".into()));
+        c.claims[1].terminating = true;
+        assert_eq!(c.decide(), Step::DeleteClaim("store-tidedb-3".into()));
+        c.claims[3].terminating = true;
+        assert_eq!(c.decide(), Step::Finish);
+        // No claim templates (no persistent volumes): nothing to delete.
+        c.claims.clear();
         assert_eq!(c.decide(), Step::Finish);
     }
 

@@ -2,12 +2,15 @@
 //!
 //! The fake StatefulSet behaves like the real one: lowering its replica count stops the
 //! highest nodes ("pods"), raising it starts new ones, and each pod keeps its data directory
-//! (its "volume claim") until the operator deletes the claim. Pods advertise
-//! `tidedb-<n>.tidedb-peer.test:<port>`, as on Kubernetes, and every node listens on 127.0.0.1.
+//! (its "volume claims", one per claim template) until the operator deletes the claims. Pods
+//! advertise `tidedb-<n>.tidedb-peer.test:<port>`, as on Kubernetes, and every node listens on
+//! 127.0.0.1. Like the API server, the fake keeps a `resourceVersion` that changes with every
+//! change of the resource or the StatefulSet, and refuses writes based on an older one.
 
 use std::collections::BTreeMap;
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,9 +18,11 @@ use tidedb_node::auth::hash_field;
 use tidedb_node::config::{TlsMode, WalSync};
 use tidedb_node::{Config, RunningNode, StartOptions};
 use tidedb_operator::crd::{Phase, TideDBCluster, TideDBClusterSpec, TideDBClusterStatus};
+use tidedb_operator::health::{self, Health};
+use tidedb_operator::k8s::claim_ordinal;
 use tidedb_operator::nodes::HttpNodes;
 use tidedb_operator::plan::{Claim, StatefulSetView};
-use tidedb_operator::reconcile::{Kubernetes, Nodes, Reconciler};
+use tidedb_operator::reconcile::{CONFLICT_REQUEUE, Conflict, Kubernetes, Nodes, Reconciler};
 use tidedb_types::Consistency;
 use tidedb_types::api::ClusterStatus;
 use tokio::time::Instant;
@@ -28,19 +33,59 @@ const DEADLINE: Duration = Duration::from_secs(60);
 // ---------------------------------------------------------------------------------------------
 // In-memory Kubernetes
 
+/// Runs right after a read, on the live state (another writer acting between the operator's
+/// read and its write); returns true once it acted, and is then removed.
+type Hook = Box<dyn FnMut(&mut State) -> bool + Send>;
+
 struct State {
     cr: TideDBCluster,
     sts: StatefulSetView,
-    /// Volume claims by ordinal; `true` once deletion was requested.
-    claims: BTreeMap<i32, bool>,
+    /// Volume claims by name; `true` once deletion was requested.
+    claims: BTreeMap<String, bool>,
     events: Vec<(bool, String, String)>,
     statuses: Vec<TideDBClusterStatus>,
+    /// The last resourceVersion handed out, for the resource and the StatefulSet alike.
+    version: u64,
+    /// Writes refused because the object changed since it was read.
+    refused: Vec<&'static str>,
+    after_cluster_read: Option<Hook>,
+    after_sts_read: Option<Hook>,
+    /// Makes reading the resource fail with this error.
+    fail_reads: Option<String>,
+}
+
+impl State {
+    fn next_version(&mut self) -> String {
+        self.version += 1;
+        self.version.to_string()
+    }
+
+    /// The resource changed (spec or status).
+    fn touch_cr(&mut self) {
+        self.cr.metadata.resource_version = Some(self.next_version());
+    }
+
+    /// The StatefulSet changed (spec or status).
+    fn touch_sts(&mut self) {
+        self.sts.resource_version = self.next_version();
+    }
+
+    fn set_desired(&mut self, replicas: i32) {
+        self.cr.spec.replicas = replicas;
+        self.cr.metadata.generation = Some(self.cr.metadata.generation.unwrap_or(0) + 1);
+        self.touch_cr();
+    }
+
+    /// The ordinal of a claim of the StatefulSet's pods, or `None` for other claims.
+    fn ordinal(&self, claim: &str) -> Option<i32> {
+        claim_ordinal(STS, &self.sts.claim_templates, claim)
+    }
 }
 
 struct FakeKube(Mutex<State>);
 
 impl FakeKube {
-    fn new(replicas: i32) -> Self {
+    fn new(replicas: i32, templates: &[&str]) -> Self {
         let mut cr = TideDBCluster::new(
             STS,
             TideDBClusterSpec {
@@ -49,18 +94,28 @@ impl FakeKube {
             },
         );
         cr.metadata.generation = Some(1);
-        FakeKube(Mutex::new(State {
+        let mut state = State {
             cr,
             sts: StatefulSetView {
                 replicas,
                 ready_replicas: 0,
                 settled: true,
                 selector: "app.kubernetes.io/name=tidedb".into(),
+                resource_version: String::new(),
+                claim_templates: templates.iter().map(|t| t.to_string()).collect(),
             },
             claims: BTreeMap::new(),
             events: Vec::new(),
             statuses: Vec::new(),
-        }))
+            version: 0,
+            refused: Vec::new(),
+            after_cluster_read: None,
+            after_sts_read: None,
+            fail_reads: None,
+        };
+        state.touch_cr();
+        state.touch_sts();
+        FakeKube(Mutex::new(state))
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -70,52 +125,81 @@ impl FakeKube {
 
 impl Kubernetes for FakeKube {
     async fn cluster(&self) -> anyhow::Result<TideDBCluster> {
-        Ok(self.state().cr.clone())
+        let mut s = self.state();
+        if let Some(e) = &s.fail_reads {
+            anyhow::bail!("{e}");
+        }
+        let cr = s.cr.clone();
+        if let Some(mut hook) = s.after_cluster_read.take()
+            && !hook(&mut s)
+        {
+            s.after_cluster_read = Some(hook);
+        }
+        Ok(cr)
     }
 
     async fn stateful_set(&self, name: &str) -> anyhow::Result<StatefulSetView> {
         assert_eq!(name, STS);
-        Ok(self.state().sts.clone())
+        let mut s = self.state();
+        let sts = s.sts.clone();
+        if let Some(mut hook) = s.after_sts_read.take()
+            && !hook(&mut s)
+        {
+            s.after_sts_read = Some(hook);
+        }
+        Ok(sts)
     }
 
-    async fn scale(&self, name: &str, replicas: i32) -> anyhow::Result<()> {
+    async fn scale(&self, name: &str, replicas: i32, resource_version: &str) -> anyhow::Result<()> {
         assert_eq!(name, STS);
-        self.state().sts.replicas = replicas;
+        let mut s = self.state();
+        if s.sts.resource_version != resource_version {
+            s.refused.push("scale");
+            return Err(Conflict(format!("the StatefulSet {STS}")).into());
+        }
+        s.sts.replicas = replicas;
+        s.touch_sts();
         Ok(())
     }
 
-    async fn claims(&self, statefulset: &str) -> anyhow::Result<Vec<Claim>> {
+    async fn claims(&self, statefulset: &str, templates: &[String]) -> anyhow::Result<Vec<Claim>> {
         assert_eq!(statefulset, STS);
         Ok(self
             .state()
             .claims
             .iter()
-            .map(|(&ordinal, &terminating)| Claim {
-                name: format!("data-{STS}-{ordinal}"),
-                ordinal,
-                terminating,
+            .filter_map(|(name, &terminating)| {
+                Some(Claim {
+                    name: name.clone(),
+                    ordinal: claim_ordinal(STS, templates, name)?,
+                    terminating,
+                })
             })
             .collect())
     }
 
     async fn delete_claim(&self, name: &str) -> anyhow::Result<()> {
-        let ordinal: i32 = name
-            .strip_prefix(&format!("data-{STS}-"))
-            .unwrap()
-            .parse()
-            .unwrap();
         // Kubernetes keeps a claim that a pod still uses; the harness removes it later.
-        if let Some(terminating) = self.state().claims.get_mut(&ordinal) {
+        if let Some(terminating) = self.state().claims.get_mut(name) {
             *terminating = true;
         }
         Ok(())
     }
 
-    async fn set_status(&self, status: &TideDBClusterStatus) -> anyhow::Result<()> {
+    async fn set_status(
+        &self,
+        status: &TideDBClusterStatus,
+        resource_version: &str,
+    ) -> anyhow::Result<String> {
         let mut s = self.state();
+        if s.cr.metadata.resource_version.as_deref() != Some(resource_version) {
+            s.refused.push("status");
+            return Err(Conflict(format!("the TideDBCluster {STS}")).into());
+        }
         s.cr.status = Some(status.clone());
         s.statuses.push(status.clone());
-        Ok(())
+        s.touch_cr();
+        Ok(s.cr.metadata.resource_version.clone().unwrap())
     }
 
     async fn event(&self, warning: bool, reason: &str, note: &str) {
@@ -187,8 +271,23 @@ impl Harness {
     }
 
     async fn start_with(n: i32, security: Security, dir: tempfile::TempDir) -> Self {
+        Self::build(n, &["data"], security, dir).await
+    }
+
+    /// A StatefulSet with these claim templates (the chart has one, `data`).
+    async fn start_with_templates(n: i32, templates: &[&str]) -> Self {
+        Self::build(
+            n,
+            templates,
+            Security::default(),
+            tempfile::tempdir().unwrap(),
+        )
+        .await
+    }
+
+    async fn build(n: i32, templates: &[&str], security: Security, dir: tempfile::TempDir) -> Self {
         let mut h = Harness {
-            kube: Arc::new(FakeKube::new(n)),
+            kube: Arc::new(FakeKube::new(n, templates)),
             pods: Vec::new(),
             volumes: BTreeMap::new(),
             held: Vec::new(),
@@ -238,7 +337,12 @@ impl Harness {
             .volumes
             .entry(i)
             .or_insert_with(|| tempfile::tempdir().unwrap());
-        self.kube.state().claims.entry(i).or_insert(false);
+        {
+            let mut s = self.kube.state();
+            for t in s.sts.claim_templates.clone() {
+                s.claims.entry(format!("{t}-{STS}-{i}")).or_insert(false);
+            }
+        }
         let port = free_port();
         let mut c = Config::with_data_dir(dir.path());
         c.listen = format!("127.0.0.1:{port}");
@@ -289,24 +393,35 @@ impl Harness {
                 node.shutdown().await.unwrap();
             }
         }
-        // Claims whose deletion was requested go once no pod uses them.
-        let gone: Vec<i32> = self
-            .kube
-            .state()
-            .claims
-            .iter()
-            .filter(|&(&o, &terminating)| terminating && o >= replicas)
-            .map(|(&o, _)| o)
-            .collect();
-        for o in gone {
-            self.kube.state().claims.remove(&o);
-            self.volumes.remove(&o);
+        // Claims whose deletion was requested go once no pod uses them, and a pod's volume with
+        // its last claim.
+        {
+            let mut s = self.kube.state();
+            let gone: Vec<String> = s
+                .claims
+                .iter()
+                .filter(|&(name, &terminating)| {
+                    terminating && s.ordinal(name).is_some_and(|o| o >= replicas)
+                })
+                .map(|(name, _)| name.clone())
+                .collect();
+            for name in gone {
+                s.claims.remove(&name);
+            }
+            let kept: Vec<i32> = s.claims.keys().filter_map(|n| s.ordinal(n)).collect();
+            self.volumes
+                .retain(|&o, _| o < replicas || kept.contains(&o));
         }
         for i in 0..replicas {
             if self.pods.len() <= i as usize {
                 self.pods.push(None);
             }
-            let terminating = self.kube.state().claims.get(&i) == Some(&true);
+            let terminating = {
+                let s = self.kube.state();
+                s.claims
+                    .iter()
+                    .any(|(name, &t)| t && s.ordinal(name) == Some(i))
+            };
             if self.pods[i as usize].is_none() && !terminating {
                 let pod = self.start_pod(i).await;
                 self.pods[i as usize] = Some(pod);
@@ -328,7 +443,12 @@ impl Harness {
             .filter_map(|p| p.node.as_ref())
             .filter(|n| n.is_ready() && !n.shared().exit.is_cancelled())
             .count() as i32;
-        self.kube.state().sts.ready_replicas = ready;
+        let mut s = self.kube.state();
+        if s.sts.ready_replicas != ready {
+            // A status change is a change of the StatefulSet: its version moves on.
+            s.sts.ready_replicas = ready;
+            s.touch_sts();
+        }
     }
 
     async fn wait_converged(&self) {
@@ -377,9 +497,7 @@ impl Harness {
     }
 
     fn set_desired(&self, replicas: i32) {
-        let mut s = self.kube.state();
-        s.cr.spec.replicas = replicas;
-        s.cr.metadata.generation = Some(s.cr.metadata.generation.unwrap_or(0) + 1);
+        self.kube.state().set_desired(replicas);
     }
 
     fn status(&self) -> TideDBClusterStatus {
@@ -424,8 +542,13 @@ impl Harness {
             .map(|m| m.status_str().to_string())
     }
 
+    /// The ordinals that still have a claim.
     fn claims(&self) -> Vec<i32> {
-        self.kube.state().claims.keys().copied().collect()
+        let s = self.kube.state();
+        let mut ordinals: Vec<i32> = s.claims.keys().filter_map(|n| s.ordinal(n)).collect();
+        ordinals.sort();
+        ordinals.dedup();
+        ordinals
     }
 
     async fn write_keys(&self, keys: &[String]) {
@@ -700,6 +823,137 @@ async fn an_operator_restarted_during_a_decommission_finishes_it() {
     h.shutdown().await;
 }
 
+#[tokio::test]
+async fn claims_follow_the_statefulset_templates() {
+    let mut h = Harness::start_with_templates(4, &["store", "logs"]).await;
+    // A claim that matches no template (the chart's name, but not this StatefulSet's).
+    h.kube.state().claims.insert(format!("data-{STS}-3"), false);
+    h.set_desired(3);
+    h.reconcile_until("3 stable replicas", |h| h.stable_at(3))
+        .await;
+    let names: Vec<String> = h.kube.state().claims.keys().cloned().collect();
+    assert_eq!(
+        names,
+        [
+            "data-tidedb-3",
+            "logs-tidedb-0",
+            "logs-tidedb-1",
+            "logs-tidedb-2",
+            "store-tidedb-0",
+            "store-tidedb-1",
+            "store-tidedb-2"
+        ]
+    );
+    assert_eq!(
+        h.notes("VolumeClaimDeleted"),
+        [
+            "deleted the volume claim logs-tidedb-3",
+            "deleted the volume claim store-tidedb-3"
+        ]
+    );
+    assert_eq!(
+        h.reasons(),
+        [
+            "Decommissioning",
+            "PodRemoved",
+            "VolumeClaimDeleted",
+            "VolumeClaimDeleted",
+            "Decommissioned"
+        ]
+    );
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_resource_changed_during_a_pass_is_not_acted_on() {
+    let mut h = Harness::start(4).await;
+    h.reconcile_until("4 stable replicas", |h| h.stable_at(4))
+        .await;
+    let written = h.kube.state().statuses.len();
+    h.set_desired(3);
+    // Someone raises spec.replicas back to 4 right after the operator read 3.
+    h.kube.state().after_cluster_read = Some(Box::new(|s: &mut State| {
+        s.set_desired(4);
+        true
+    }));
+    let next = h.operator.as_ref().unwrap().reconcile().await.unwrap();
+    assert_eq!(next, CONFLICT_REQUEUE, "a refused write is not an error");
+    {
+        let s = h.kube.state();
+        assert_eq!(s.refused, ["status"], "the record of tidedb-3 was refused");
+        assert_eq!(s.statuses.len(), written, "no status was written");
+        assert!(s.cr.status.as_ref().unwrap().decommissioning.is_none());
+        assert!(s.events.is_empty(), "{:?}", s.events);
+    }
+    // No decommission request was sent: node 3 stays up.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(h.node(3).membership.me().status.as_str(), "up");
+    h.reconcile_until("4 stable replicas", |h| h.stable_at(4))
+        .await;
+    assert!(h.reasons().is_empty(), "{:?}", h.reasons());
+    assert_eq!(h.node(3).membership.me().status.as_str(), "up");
+    assert_eq!(h.kube.state().refused, ["status"]);
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_statefulset_changed_during_a_pass_is_not_overwritten() {
+    let mut h = Harness::start(4).await;
+    let keys = keys(100);
+    h.write_keys(&keys).await;
+    // Once node 3 has left, someone scales the StatefulSet to 5 right after the operator read
+    // it, before the operator lowers it to 3.
+    let (node0, id) = (h.node(0), h.pod(3).id.clone());
+    let fired = Arc::new(AtomicBool::new(false));
+    let fired_in_hook = fired.clone();
+    h.kube.state().after_sts_read = Some(Box::new(move |s: &mut State| {
+        let left = node0
+            .membership
+            .view()
+            .iter()
+            .any(|m| m.state.id.to_string() == id && m.status_str() == "left");
+        if left {
+            s.sts.replicas = 5;
+            s.touch_sts();
+            fired_in_hook.store(true, Ordering::SeqCst);
+        }
+        left
+    }));
+    h.set_desired(3);
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        h.operator.as_ref().unwrap().reconcile().await.unwrap();
+        if fired.load(Ordering::SeqCst) {
+            break;
+        }
+        h.sync().await;
+        assert!(Instant::now() < deadline, "node 3 did not leave");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    {
+        let s = h.kube.state();
+        assert_eq!(s.sts.replicas, 5, "the other writer's replica count stays");
+        assert_eq!(s.refused, ["scale"]);
+    }
+    assert!(!h.reasons().contains(&"PodRemoved".to_string()));
+    assert_eq!(h.status().decommissioning.unwrap().pod, "tidedb-3");
+    // The next pass sees 5 replicas and waits for a person.
+    h.operator.as_ref().unwrap().reconcile().await.unwrap();
+    let message = h.status().message.unwrap();
+    assert!(message.contains("scale it back to 4"), "{message}");
+    // The person scales it back; the operator finishes the scale-in.
+    {
+        let mut s = h.kube.state();
+        s.sts.replicas = 4;
+        s.touch_sts();
+    }
+    h.reconcile_until("3 stable replicas", |h| h.stable_at(3))
+        .await;
+    assert_eq!(h.claims(), [0, 1, 2]);
+    h.assert_readable(&keys).await;
+    h.shutdown().await;
+}
+
 // ---------------------------------------------------------------------------------------------
 // TLS and tokens
 
@@ -789,4 +1043,113 @@ async fn operator_with_tls_and_a_rotated_token() {
     assert_eq!(h.notes("Decommissioned").len(), 2);
     h.assert_readable(&keys).await;
     h.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Health endpoints
+
+/// Nodes that cannot be reached: the operator reports it in the status and carries on.
+struct NoNodes;
+
+impl Nodes for NoNodes {
+    async fn members(&self) -> anyhow::Result<ClusterStatus> {
+        anyhow::bail!("no nodes in this test")
+    }
+
+    async fn decommission(&self, _address: &str) -> anyhow::Result<String> {
+        anyhow::bail!("no nodes in this test")
+    }
+}
+
+/// Nodes that never answer, so every pass hangs.
+struct HangingNodes;
+
+impl Nodes for HangingNodes {
+    async fn members(&self) -> anyhow::Result<ClusterStatus> {
+        std::future::pending().await
+    }
+
+    async fn decommission(&self, _address: &str) -> anyhow::Result<String> {
+        std::future::pending().await
+    }
+}
+
+async fn serve_health(health: Arc<Health>) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(health::serve(listener, health));
+    addr
+}
+
+/// `GET path` over plain HTTP/1.1: the status code and the body.
+async fn get(addr: SocketAddr, path: &str) -> (u16, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let request = format!("GET {path} HTTP/1.1\r\nHost: operator\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    let code = response.split(' ').nth(1).unwrap().parse().unwrap();
+    let body = response.split_once("\r\n\r\n").unwrap().1.to_string();
+    (code, body)
+}
+
+#[tokio::test]
+async fn readiness_follows_the_last_pass() {
+    let kube = Arc::new(FakeKube::new(3, &["data"]));
+    let health = Arc::new(Health::new(health::STUCK_AFTER));
+    let addr = serve_health(health.clone()).await;
+    let operator = Reconciler::new(kube.clone(), Arc::new(NoNodes)).with_health(health);
+    assert_eq!(
+        get(addr, "/health/ready").await,
+        (503, "no reconcile pass has finished yet\n".into())
+    );
+    assert_eq!(get(addr, "/health/live").await, (200, "live\n".into()));
+    operator.reconcile().await.unwrap();
+    assert_eq!(get(addr, "/health/ready").await, (200, "ready\n".into()));
+    // The resource cannot be read (deleted, or the operator lost its rights).
+    kube.state().fail_reads = Some("tidedbclusters \"tidedb\" not found".into());
+    operator.reconcile().await.unwrap_err();
+    let (code, body) = get(addr, "/health/ready").await;
+    assert_eq!(code, 503, "{body}");
+    assert_eq!(
+        body,
+        "the last reconcile pass failed: tidedbclusters \"tidedb\" not found\n"
+    );
+    assert_eq!(get(addr, "/health/live").await, (200, "live\n".into()));
+    kube.state().fail_reads = None;
+    operator.reconcile().await.unwrap();
+    assert_eq!(get(addr, "/health/ready").await, (200, "ready\n".into()));
+    assert_eq!(get(addr, "/health/live").await, (200, "live\n".into()));
+}
+
+#[tokio::test]
+async fn a_stuck_pass_fails_liveness() {
+    let kube = Arc::new(FakeKube::new(3, &["data"]));
+    let health = Arc::new(Health::new(Duration::from_millis(300)));
+    let addr = serve_health(health.clone()).await;
+    let operator =
+        Arc::new(Reconciler::new(kube, Arc::new(HangingNodes)).with_health(health.clone()));
+    let pass = tokio::spawn({
+        let operator = operator.clone();
+        async move { operator.reconcile().await }
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let body = loop {
+        let (code, body) = get(addr, "/health/live").await;
+        if code == 503 {
+            break body;
+        }
+        assert_eq!(code, 200);
+        assert!(Instant::now() < deadline, "live never turned 503");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(
+        body.starts_with("a reconcile pass has been running for") && body.contains("(limit 0 s)"),
+        "{body}"
+    );
+    // The pass ends (here: its task is stopped): live again.
+    pass.abort();
+    assert!(pass.await.unwrap_err().is_cancelled());
+    assert_eq!(get(addr, "/health/live").await, (200, "live\n".into()));
 }

@@ -1,6 +1,11 @@
 //! One reconcile pass: read the resource, the StatefulSet, its volume claims and the member
 //! list, take the step [`plan::decide`] chooses, and write the status.
 //!
+//! Every write says which version of the object it was based on (its `resourceVersion`), so
+//! the API server refuses it if the object changed since the pass read it (a [`Conflict`]).
+//! The pass then stops and the next one starts from a fresh read: the operator never acts on a
+//! decision taken from stale data, and never overwrites someone else's change.
+//!
 //! Kubernetes and the nodes are reached through the [`Kubernetes`] and [`Nodes`] traits, so
 //! the tests drive real nodes with an in-memory Kubernetes.
 
@@ -11,12 +16,28 @@ use std::time::{Duration, Instant};
 use tidedb_types::api::ClusterStatus;
 
 use crate::crd::{Decommissioning, Phase, TideDBCluster, TideDBClusterStatus};
+use crate::health::Health;
 use crate::plan::{self, Claim, Observed, Request, StatefulSetView, Step};
 
 /// When to look again while something is in progress.
 pub const BUSY_REQUEUE: Duration = Duration::from_secs(2);
 /// When to look again while the cluster is stable.
 pub const IDLE_REQUEUE: Duration = Duration::from_secs(30);
+/// When to look again after a write was refused because the object changed.
+pub const CONFLICT_REQUEUE: Duration = Duration::from_millis(500);
+
+/// A write that the API server refused because `0` (such as "the TideDBCluster tidedb") changed
+/// since the pass read it: HTTP 409 Conflict on a write that carried a `resourceVersion`.
+#[derive(Debug)]
+pub struct Conflict(pub String);
+
+impl std::fmt::Display for Conflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} changed since this pass read it", self.0)
+    }
+}
+
+impl std::error::Error for Conflict {}
 
 /// What the operator does with the Kubernetes API.
 pub trait Kubernetes: Send + Sync + 'static {
@@ -26,15 +47,28 @@ pub trait Kubernetes: Send + Sync + 'static {
         &self,
         name: &str,
     ) -> impl Future<Output = anyhow::Result<StatefulSetView>> + Send;
-    /// Sets the StatefulSet's replica count (through its scale subresource).
-    fn scale(&self, name: &str, replicas: i32) -> impl Future<Output = anyhow::Result<()>> + Send;
-    /// The volume claims `data-<statefulset>-<ordinal>`.
-    fn claims(&self, statefulset: &str) -> impl Future<Output = anyhow::Result<Vec<Claim>>> + Send;
+    /// Sets the StatefulSet's replica count (through its scale subresource) if the StatefulSet
+    /// still has `resource_version`; otherwise fails with [`Conflict`].
+    fn scale(
+        &self,
+        name: &str,
+        replicas: i32,
+        resource_version: &str,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// The volume claims `<template>-<statefulset>-<ordinal>` for the claim `templates`.
+    fn claims(
+        &self,
+        statefulset: &str,
+        templates: &[String],
+    ) -> impl Future<Output = anyhow::Result<Vec<Claim>>> + Send;
     fn delete_claim(&self, name: &str) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// Writes the status if the TideDBCluster still has `resource_version`, and returns its new
+    /// version; otherwise fails with [`Conflict`].
     fn set_status(
         &self,
         status: &TideDBClusterStatus,
-    ) -> impl Future<Output = anyhow::Result<()>> + Send;
+        resource_version: &str,
+    ) -> impl Future<Output = anyhow::Result<String>> + Send;
     /// Records an event on the TideDBCluster; failures are only logged.
     fn event(&self, warning: bool, reason: &str, note: &str) -> impl Future<Output = ()> + Send;
 }
@@ -61,6 +95,7 @@ pub struct Reconciler<K, N> {
     nodes: Arc<N>,
     sent: Arc<Mutex<Option<Sent>>>,
     retry_after: Duration,
+    health: Option<Arc<Health>>,
 }
 
 impl<K, N> Drop for Reconciler<K, N> {
@@ -89,7 +124,14 @@ impl<K: Kubernetes, N: Nodes> Reconciler<K, N> {
             nodes,
             sent: Arc::new(Mutex::new(None)),
             retry_after: plan::RETRY_AFTER,
+            health: None,
         }
+    }
+
+    /// Reports each pass to `health` (for the liveness and readiness endpoints).
+    pub fn with_health(mut self, health: Arc<Health>) -> Self {
+        self.health = Some(health);
+        self
     }
 
     /// Retries a failed decommission after `delay` instead of [`plan::RETRY_AFTER`] (tests).
@@ -166,12 +208,33 @@ impl<K: Kubernetes, N: Nodes> Reconciler<K, N> {
         });
     }
 
-    /// One pass. Returns when to look again.
+    /// One pass. Returns when to look again. A write refused because the object changed
+    /// meanwhile ends the pass early and is not an error: the next pass starts soon.
     pub async fn reconcile(&self) -> anyhow::Result<Duration> {
+        let pass = self.health.as_deref().map(Health::start_pass);
+        let result = match self.pass().await {
+            Err(e) if e.downcast_ref::<Conflict>().is_some() => {
+                tracing::info!(reason = %format!("{e:#}"), "a write was refused; looking again");
+                Ok(CONFLICT_REQUEUE)
+            }
+            other => other,
+        };
+        if let Some(pass) = pass {
+            pass.finish(result.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
+        }
+        result
+    }
+
+    async fn pass(&self) -> anyhow::Result<Duration> {
         let cr = self.kube.cluster().await?;
+        let mut version = cr
+            .metadata
+            .resource_version
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("the TideDBCluster has no resourceVersion"))?;
         let name = cr.spec.stateful_set.clone();
         let sts = self.kube.stateful_set(&name).await?;
-        let claims = self.kube.claims(&name).await?;
+        let claims = self.kube.claims(&name, &sts.claim_templates).await?;
         let cluster = self.nodes.members().await;
         let unreadable = cluster.as_ref().err().map(|e| format!("{e:#}"));
         let members = match (&cluster, &unreadable) {
@@ -211,10 +274,18 @@ impl<K: Kubernetes, N: Nodes> Reconciler<K, N> {
                     .map(|m| m.address.clone())
             })
         };
+        // The status as last written, and an event that may only be recorded once the status
+        // write that it reports has succeeded.
+        let mut written = cr.status.clone();
+        let mut after_write: Option<(&str, String)> = None;
         let (phase, message) = match step {
             Step::Wait(phase, message) => (phase, message),
             Step::Scale(n) => {
-                self.kube.scale(&name, n).await?;
+                anyhow::ensure!(
+                    !sts.resource_version.is_empty(),
+                    "the StatefulSet {name} has no resourceVersion"
+                );
+                self.kube.scale(&name, n, &sts.resource_version).await?;
                 status.replicas = Some(n);
                 if n > sts.replicas {
                     let note = format!("raised {name} from {} to {n} replicas", sts.replicas);
@@ -240,11 +311,14 @@ impl<K: Kubernetes, N: Nodes> Reconciler<K, N> {
                     d.pod,
                     short(&d.node_id)
                 );
-                // Record the choice before acting on it, so a restarted operator follows it.
+                // Record the choice before acting on it, so a restarted operator follows it. If
+                // the resource changed since it was read, this write is refused and nothing
+                // below happens.
                 status.decommissioning = Some(d.clone());
                 status.phase = Some(Phase::ScalingIn);
                 status.message = Some(note.clone());
-                self.kube.set_status(&status).await?;
+                version = self.kube.set_status(&status, &version).await?;
+                written = Some(status.clone());
                 self.kube.event(false, "Decommissioning", &note).await;
                 if (cr.spec.replicas as usize) < rf {
                     let warning = format!(
@@ -289,9 +363,9 @@ impl<K: Kubernetes, N: Nodes> Reconciler<K, N> {
                 status.decommissioning = None;
                 *self.sent.lock().unwrap() = None;
                 let note = format!(
-                    "{pod} is removed: its node left the cluster and its volume claim is deleted"
+                    "{pod} is removed: its node left the cluster and its volume claims are deleted"
                 );
-                self.kube.event(false, "Decommissioned", &note).await;
+                after_write = Some(("Decommissioned", note.clone()));
                 (Phase::ScalingIn, note)
             }
             Step::Cancel => {
@@ -299,14 +373,17 @@ impl<K: Kubernetes, N: Nodes> Reconciler<K, N> {
                 status.decommissioning = None;
                 *self.sent.lock().unwrap() = None;
                 let note = format!("spec.replicas is {} again: {pod} stays", cr.spec.replicas);
-                self.kube.event(false, "ScaleInCancelled", &note).await;
+                after_write = Some(("ScaleInCancelled", note.clone()));
                 (Phase::Stable, note)
             }
         };
         status.phase = Some(phase);
         status.message = Some(message);
-        if cr.status.as_ref() != Some(&status) {
-            self.kube.set_status(&status).await?;
+        if written.as_ref() != Some(&status) {
+            self.kube.set_status(&status, &version).await?;
+        }
+        if let Some((reason, note)) = after_write {
+            self.kube.event(false, reason, &note).await;
         }
         Ok(if phase == Phase::Stable {
             IDLE_REQUEUE

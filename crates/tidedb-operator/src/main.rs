@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::Context;
 use clap::{Parser, Subcommand};
 use futures::StreamExt;
 use kube::runtime::controller::{Action, Controller};
@@ -12,6 +13,7 @@ use kube::runtime::watcher;
 use kube::{Api, Client};
 use tidedb_node::config::LogFormat;
 use tidedb_operator::crd::{self, TideDBCluster};
+use tidedb_operator::health::{self, Health};
 use tidedb_operator::k8s::KubeApi;
 use tidedb_operator::nodes::HttpNodes;
 use tidedb_operator::reconcile::Reconciler;
@@ -56,6 +58,13 @@ struct RunArgs {
     /// Name of this operator's pod, shown in events.
     #[arg(long, env = "POD_NAME")]
     pod_name: Option<String>,
+    /// Address for the health endpoints GET /health/live and /health/ready, as host:port.
+    #[arg(
+        long,
+        env = "TIDEDB_OPERATOR_HEALTH_LISTEN",
+        default_value = "127.0.0.1:8080"
+    )]
+    health_listen: String,
     /// Log format.
     #[arg(long, env = "TIDEDB_LOG_FORMAT", value_enum, default_value_t = LogFormat::Text)]
     log_format: LogFormat,
@@ -86,11 +95,26 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         .unwrap_or_else(|| client.default_namespace().to_string());
     let nodes = HttpNodes::new(&args.node, args.ca_cert.as_deref(), args.token_file)?;
     let kube = KubeApi::new(client.clone(), &namespace, &args.cluster, args.pod_name);
-    let operator: Arc<Operator> = Arc::new(Reconciler::new(Arc::new(kube), Arc::new(nodes)));
+    let health = Arc::new(Health::new(health::STUCK_AFTER));
+    let listener = tokio::net::TcpListener::bind(&args.health_listen)
+        .await
+        .with_context(|| format!("cannot listen on --health-listen {}", args.health_listen))?;
+    let health_addr = listener.local_addr()?;
+    let server = tokio::spawn({
+        let health = health.clone();
+        async move {
+            if let Err(e) = health::serve(listener, health).await {
+                tracing::error!(error = %e, "the health endpoints stopped");
+            }
+        }
+    });
+    let operator: Arc<Operator> =
+        Arc::new(Reconciler::new(Arc::new(kube), Arc::new(nodes)).with_health(health));
     tracing::info!(
         cluster = %args.cluster,
         %namespace,
         node = %args.node,
+        health = %health_addr,
         version = env!("CARGO_PKG_VERSION"),
         "TideDB operator starting"
     );
@@ -115,6 +139,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         )
         .for_each(|_| async {})
         .await;
+    server.abort();
     tracing::info!("TideDB operator stopped");
     Ok(())
 }
