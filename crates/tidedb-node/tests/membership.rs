@@ -272,10 +272,14 @@ async fn restarted_seed_keeps_its_view() {
     let seed_dir = c.node(0).data_dir.clone();
     assert!(
         eventually(DEADLINE, || async {
-            tidedb_node::known_members::load(&seed_dir).is_ok_and(|m| m.len() == 3)
+            tidedb_node::known_members::load(&seed_dir).is_ok_and(|m| {
+                m.len() == 3
+                    && m.iter()
+                        .all(|s| s.status == tidedb_node::membership::Status::Up)
+            })
         })
         .await,
-        "the seed stores the three members"
+        "the seed stores the three members as up"
     );
     // Nodes 1 and 2 stop calling the seed, so after its restart it can learn nothing from them:
     // it is its own and only seed, and has only what it stored.
