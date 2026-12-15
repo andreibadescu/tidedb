@@ -33,9 +33,9 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The cryptography provider (ring) used by every TLS configuration of the node.
 ///
 /// rustls marks the ring provider deprecated because ring has no post-quantum key exchange.
-/// TideDB keeps it for now (see openspec/changes/add-tls/design.md): its classic key exchange
-/// (X25519, P-256) is secure against today's attackers, and the alternative provider needs a
-/// much larger C build.
+/// TideDB keeps it for now (see openspec/changes/archive/2026-12-15-add-tls/design.md): its
+/// classic key exchange (X25519, P-256) is secure against today's attackers, and the
+/// alternative provider needs a much larger C build.
 #[allow(deprecated)]
 pub fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())

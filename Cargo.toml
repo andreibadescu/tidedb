@@ -26,7 +26,7 @@ hyper-util = { version = "=0.1.21", features = ["tokio", "service"] }
 postcard = { version = "=1.2.0", features = ["alloc"] }
 proptest = "=1.12.0"
 rand = "=0.10.4"
-# TLS: rustls with the ring provider (see openspec/changes/add-tls/design.md).
+# TLS: rustls with the ring provider (see openspec/changes/archive/2026-12-15-add-tls/design.md).
 rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
