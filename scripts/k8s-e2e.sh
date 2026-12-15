@@ -131,6 +131,11 @@ if $AUTH; then
   k exec tidedb-client -- tidedb --node "$NODE" --token-file /tmp/monitor.token metrics | grep -q '^tidedb_ready 1' ||
     fail "the monitor token cannot read metrics"
   echo "monitor token: metrics yes, writes no ($refused)"
+  # Counted now: the rolling restart below starts the nodes with fresh counters.
+  missing=$(scrape_all 'tidedb_auth_failures_total{reason="missing"}')
+  forbidden=$(scrape_all 'tidedb_auth_failures_total{reason="forbidden"}')
+  [[ $missing -ge 1 && $forbidden -ge 1 ]] || fail "refused requests are not counted (missing $missing, forbidden $forbidden)"
+  echo "refused requests counted over pods: missing $missing, forbidden $forbidden"
   # A new token, added to the Secret's token file, must work on every pod without a restart.
   line=$(k exec tidedb-client -- tidedb token create --name e2e-reader --role read --out /tmp/reader.token)
   restarts=$(k get pods -l app.kubernetes.io/name=tidedb -o jsonpath='{range .items[*]}{.metadata.uid}/{.status.containerStatuses[0].restartCount} {end}')
@@ -232,11 +237,8 @@ if $TLS; then
 fi
 
 if $AUTH; then
-  missing=$(scrape_all 'tidedb_auth_failures_total{reason="missing"}')
-  forbidden=$(scrape_all 'tidedb_auth_failures_total{reason="forbidden"}')
-  [[ $missing -ge 1 && $forbidden -ge 1 ]] || fail "refused requests are not counted (missing $missing, forbidden $forbidden)"
   [[ $(scrape_all tidedb_auth_token_file_valid) == 3 ]] || fail "a node is not using the latest token file"
-  echo "refused requests counted over pods: missing $missing, forbidden $forbidden; token file valid on 3 pods"
+  echo "tidedb_auth_token_file_valid summed over pods: 3"
   [[ $(k exec tidedb-client -- tidedb --node "$NODE" --token-file /tmp/reader.token get e2e:hello) == world ]] ||
     fail "the token added to the Secret was lost in the upgrades"
   [[ $(k get secret "$RELEASE-auth" -o jsonpath='{.data}' | sha256sum) == "$AUTH_SUM" ]] || fail "the generated token Secret changed during the upgrades"
