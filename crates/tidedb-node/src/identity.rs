@@ -4,8 +4,9 @@
 //! ring positions. The generation goes up by one on each start, which lets gossip tell a
 //! restarted node's fresh state apart from stale rumours about its previous run.
 //!
-//! The node's zone is stored too and never changes: a node that moved to another zone would
-//! change the replica lists of many keys at once, with no data streamed to their new replicas.
+//! The node's zone and region are stored too and never change: a node that moved to another
+//! zone or region would change the replica lists of many keys at once, with no data streamed
+//! to their new replicas.
 
 use std::path::{Path, PathBuf};
 
@@ -31,6 +32,9 @@ pub struct Identity {
     /// The zone given on first start (empty: none). Data directories from before zones have none.
     #[serde(default)]
     pub zone: String,
+    /// The region given on first start (empty: none). Data directories from before regions have none.
+    #[serde(default)]
+    pub region: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -44,9 +48,9 @@ pub enum IdentityError {
         configured: String,
     },
     #[error(
-        "data directory {dir} was created in {stored}, but this node is configured for {configured}; to move a node to another zone, decommission it and add it again with an empty data directory"
+        "data directory {dir} was created in {stored}, but this node is configured for {configured}; to move a node to another zone or region, decommission it and add it again with an empty data directory"
     )]
-    WrongZone {
+    WrongLocation {
         dir: PathBuf,
         stored: String,
         configured: String,
@@ -77,6 +81,7 @@ impl Identity {
         dir: &Path,
         cluster_name: &str,
         zone: &str,
+        region: &str,
         now_ms: u64,
     ) -> Result<Loaded, IdentityError> {
         let path = dir.join(FILE);
@@ -107,10 +112,24 @@ impl Identity {
                             format!("zone '{z}'")
                         }
                     };
-                    return Err(IdentityError::WrongZone {
+                    return Err(IdentityError::WrongLocation {
                         dir: dir.to_path_buf(),
                         stored: name(&id.zone),
                         configured: name(zone),
+                    });
+                }
+                if id.region != region {
+                    let name = |r: &str| {
+                        if r.is_empty() {
+                            "no region".to_string()
+                        } else {
+                            format!("region '{r}'")
+                        }
+                    };
+                    return Err(IdentityError::WrongLocation {
+                        dir: dir.to_path_buf(),
+                        stored: name(&id.region),
+                        configured: name(region),
                     });
                 }
                 let previous = id.last_seen_ms;
@@ -131,6 +150,7 @@ impl Identity {
                     bootstrapped: false,
                     decommissioned: false,
                     zone: zone.to_string(),
+                    region: region.to_string(),
                 },
                 previous_last_seen_ms: None,
             },
@@ -164,10 +184,10 @@ mod tests {
     #[test]
     fn restart_keeps_identity_and_bumps_generation() {
         let dir = tempfile::tempdir().unwrap();
-        let first = Identity::load_or_create(dir.path(), "prod", "", 1_000).unwrap();
+        let first = Identity::load_or_create(dir.path(), "prod", "", "", 1_000).unwrap();
         assert_eq!(first.previous_last_seen_ms, None);
         assert_eq!(first.identity.generation, 1);
-        let second = Identity::load_or_create(dir.path(), "prod", "", 2_000).unwrap();
+        let second = Identity::load_or_create(dir.path(), "prod", "", "", 2_000).unwrap();
         assert_eq!(second.identity.node_id, first.identity.node_id);
         assert_eq!(second.identity.generation, 2);
         assert_eq!(second.previous_last_seen_ms, Some(1_000));
@@ -176,8 +196,8 @@ mod tests {
     #[test]
     fn wrong_cluster_names_both() {
         let dir = tempfile::tempdir().unwrap();
-        Identity::load_or_create(dir.path(), "prod", "", 1).unwrap();
-        let err = Identity::load_or_create(dir.path(), "staging", "", 2)
+        Identity::load_or_create(dir.path(), "prod", "", "", 1).unwrap();
+        let err = Identity::load_or_create(dir.path(), "staging", "", "", 2)
             .err()
             .unwrap()
             .to_string();
@@ -187,11 +207,11 @@ mod tests {
     #[test]
     fn zone_is_pinned_at_first_start() {
         let dir = tempfile::tempdir().unwrap();
-        let first = Identity::load_or_create(dir.path(), "prod", "a", 1).unwrap();
+        let first = Identity::load_or_create(dir.path(), "prod", "a", "", 1).unwrap();
         assert_eq!(first.identity.zone, "a");
-        let again = Identity::load_or_create(dir.path(), "prod", "a", 2).unwrap();
+        let again = Identity::load_or_create(dir.path(), "prod", "a", "", 2).unwrap();
         assert_eq!(again.identity.zone, "a");
-        let err = Identity::load_or_create(dir.path(), "prod", "b", 3)
+        let err = Identity::load_or_create(dir.path(), "prod", "b", "", 3)
             .err()
             .unwrap()
             .to_string();
@@ -200,7 +220,7 @@ mod tests {
             "{err}"
         );
         assert!(err.contains("decommission"), "{err}");
-        let err = Identity::load_or_create(dir.path(), "prod", "", 4)
+        let err = Identity::load_or_create(dir.path(), "prod", "", "", 4)
             .err()
             .unwrap()
             .to_string();
@@ -212,13 +232,49 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let old = r#"{"format_version":1,"node_id":"6f1c2a52-3b5e-4c8e-9d0a-1b2c3d4e5f60","cluster_name":"prod","generation":4,"last_seen_ms":10,"bootstrapped":true}"#;
         std::fs::write(dir.path().join(FILE), old).unwrap();
-        let err = Identity::load_or_create(dir.path(), "prod", "b", 20)
+        let err = Identity::load_or_create(dir.path(), "prod", "b", "", 20)
             .err()
             .unwrap()
             .to_string();
         assert!(err.contains("no zone") && err.contains("zone 'b'"), "{err}");
-        let loaded = Identity::load_or_create(dir.path(), "prod", "", 30).unwrap();
+        let loaded = Identity::load_or_create(dir.path(), "prod", "", "", 30).unwrap();
         assert_eq!(loaded.identity.zone, "");
         assert_eq!(loaded.identity.generation, 5);
+    }
+
+    #[test]
+    fn region_is_pinned_at_first_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Identity::load_or_create(dir.path(), "prod", "a", "eu", 1).unwrap();
+        assert_eq!(
+            (first.identity.zone.as_str(), first.identity.region.as_str()),
+            ("a", "eu")
+        );
+        Identity::load_or_create(dir.path(), "prod", "a", "eu", 2).unwrap();
+        for (other, named) in [("us", "region 'us'"), ("", "no region")] {
+            let err = Identity::load_or_create(dir.path(), "prod", "a", other, 3)
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(err.contains("region 'eu'") && err.contains(named), "{err}");
+            assert!(err.contains("decommission"), "{err}");
+        }
+        // A data directory from before regions has none, and refuses one.
+        let old_dir = tempfile::tempdir().unwrap();
+        let old = r#"{"format_version":1,"node_id":"6f1c2a52-3b5e-4c8e-9d0a-1b2c3d4e5f60","cluster_name":"prod","generation":4,"last_seen_ms":10,"bootstrapped":true,"zone":"a"}"#;
+        std::fs::write(old_dir.path().join(FILE), old).unwrap();
+        let err = Identity::load_or_create(old_dir.path(), "prod", "a", "us", 20)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            err.contains("no region") && err.contains("region 'us'"),
+            "{err}"
+        );
+        let loaded = Identity::load_or_create(old_dir.path(), "prod", "a", "", 30).unwrap();
+        assert_eq!(
+            (loaded.identity.region.as_str(), loaded.identity.generation),
+            ("", 5)
+        );
     }
 }

@@ -33,7 +33,11 @@ pub struct ErrorDetail {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ClusterStatus {
     pub cluster_name: String,
+    /// The most copies of a key any region holds (with one region: the replication factor).
     pub replication_factor: usize,
+    /// The replication setting as given: `3`, or a list such as `eu=3,us=2`. Empty from 0.2 nodes.
+    #[serde(default)]
+    pub replication: String,
     pub vnodes: usize,
     /// The node that answered.
     pub node_id: String,
@@ -49,6 +53,9 @@ pub struct MemberStatus {
     /// The member's zone (rack or availability zone); empty without one or from a 0.2 node.
     #[serde(default)]
     pub zone: String,
+    /// The member's region; empty without one or from an older node.
+    #[serde(default)]
+    pub region: String,
     /// `joining`, `up`, `down`, `leaving` or `left`, as seen by the answering node.
     pub status: String,
     pub generation: u64,

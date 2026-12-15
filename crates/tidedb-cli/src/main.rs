@@ -647,7 +647,12 @@ pub fn format_status(s: &ClusterStatus) -> String {
     let mut out = format!(
         "cluster {} | replication factor {} | {} vnodes per node | {} members\n\n",
         s.cluster_name,
-        s.replication_factor,
+        // The setting as given (a list of regions or a number); 0.2 nodes send only the number.
+        if s.replication.is_empty() {
+            s.replication_factor.to_string()
+        } else {
+            s.replication.clone()
+        },
         s.vnodes,
         s.members.len()
     );
@@ -656,12 +661,13 @@ pub fn format_status(s: &ClusterStatus) -> String {
         "NODE ID",
         "ADDRESS",
         "PEER ADDRESS",
+        "REGION",
         "ZONE",
         "STATUS",
         "OWNS",
         "GEN",
     ];
-    let rows: Vec<[String; 8]> = s
+    let rows: Vec<[String; 9]> = s
         .members
         .iter()
         .map(|m| {
@@ -674,6 +680,11 @@ pub fn format_status(s: &ClusterStatus) -> String {
                 m.node_id.chars().take(8).collect(),
                 m.address.clone(),
                 m.peer_address.clone(),
+                if m.region.is_empty() {
+                    "-".into()
+                } else {
+                    m.region.clone()
+                },
                 if m.zone.is_empty() {
                     "-".into()
                 } else {
@@ -685,7 +696,7 @@ pub fn format_status(s: &ClusterStatus) -> String {
             ]
         })
         .collect();
-    let widths: Vec<usize> = (0..8)
+    let widths: Vec<usize> = (0..9)
         .map(|i| {
             rows.iter()
                 .map(|r| r[i].len())

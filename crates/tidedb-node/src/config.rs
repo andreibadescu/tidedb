@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use clap::{Parser, ValueEnum};
 
+use crate::ring::{Replication, valid_location_name};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum WalSync {
     /// Fsync before acknowledging each write (group commit batches them). Survives power loss.
@@ -94,14 +96,27 @@ pub struct Config {
     )]
     pub zone: String,
 
+    /// Region of this node (a data centre, far from the others; zones are places inside it):
+    /// each region holds its own copies. Empty: no region. Fixed when the data directory is
+    /// created.
+    #[arg(
+        long,
+        env = "TIDEDB_REGION",
+        default_value = "",
+        hide_default_value = true
+    )]
+    pub region: String,
+
     /// Comma-separated peer addresses of seed nodes used to join the cluster. Empty, or only
     /// this node's own address: start a new cluster.
     #[arg(long, env = "TIDEDB_SEEDS", value_delimiter = ',')]
     pub seeds: Vec<String>,
 
-    /// Number of copies of every key (N). Must be the same on every node.
-    #[arg(long, env = "TIDEDB_REPLICATION_FACTOR", default_value_t = 3)]
-    pub replication_factor: usize,
+    /// Copies of every key: a number N (N copies in each region; without regions, N copies), or
+    /// a list REGION=N,... such as eu-west=3,us-east=2 (regions not listed hold none). Must be
+    /// the same on every node.
+    #[arg(long, env = "TIDEDB_REPLICATION_FACTOR", default_value = "3")]
+    pub replication_factor: Replication,
 
     /// Positions on the hash ring per node (virtual nodes). Must be the same on every node.
     #[arg(long, env = "TIDEDB_VNODES", default_value_t = 128)]
@@ -248,23 +263,27 @@ impl Config {
         if self.cluster_name.is_empty() {
             return bad("cluster-name", &"", "must not be empty");
         }
-        if self.zone.len() > 64
-            || !self
-                .zone
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        for (name, value) in [("zone", &self.zone), ("region", &self.region)] {
+            if !valid_location_name(value) {
+                return bad(
+                    name,
+                    value,
+                    "expected at most 64 ASCII letters, digits, '-', '_' and '.'",
+                );
+            }
+        }
+        // The number and the list are checked when the flag is parsed; a list must name this
+        // node's region, or the node could never hold data.
+        if let Replication::PerRegion(list) = &self.replication_factor
+            && !list.contains_key(&self.region)
         {
             return bad(
-                "zone",
-                &self.zone,
-                "expected at most 64 ASCII letters, digits, '-', '_' and '.'",
-            );
-        }
-        if self.replication_factor == 0 {
-            return bad(
-                "replication-factor",
-                &self.replication_factor,
-                "must be at least 1",
+                "region",
+                &self.region,
+                &format!(
+                    "--replication-factor {} gives copies only to the regions it lists; set --region to one of them",
+                    self.replication_factor
+                ),
             );
         }
         if !(1..=4096).contains(&self.vnodes) {
@@ -359,7 +378,7 @@ mod tests {
     fn defaults_are_valid() {
         let c = Config::with_data_dir("/tmp/x");
         assert_eq!(c.listen, "127.0.0.1:7070");
-        assert_eq!(c.replication_factor, 3);
+        assert_eq!(c.replication_factor, Replication::Each(3));
         assert_eq!(c.vnodes, 128);
         assert_eq!(c.wal_sync, WalSync::Always);
         c.validate().unwrap();
@@ -389,10 +408,41 @@ mod tests {
 
     #[test]
     fn invalid_values_name_the_setting() {
-        let err = parse(&["--replication-factor", "0"])
-            .validate()
-            .unwrap_err();
-        assert!(err.contains("replication-factor"), "{err}");
+        let try_parse = |args: &[&str]| {
+            Config::try_parse_from(std::iter::once("tidedb-server").chain(args.iter().copied()))
+        };
+        for bad in ["0", "65", "eu=0", "eu=2,eu=3", "=2", "eu=two", "eu=2,"] {
+            let err = try_parse(&["--replication-factor", bad, "--region", "eu"])
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("--replication-factor"), "{bad}: {err}");
+        }
+        for region in ["ap", ""] {
+            let err = parse(&["--replication-factor", "eu=2,us=1", "--region", region])
+                .validate()
+                .unwrap_err();
+            assert!(
+                err.contains("--region") && err.contains("eu=2,us=1"),
+                "{err}"
+            );
+        }
+        let c = parse(&["--replication-factor", "us=1,eu=2", "--region", "us"]);
+        assert_eq!(c.validate(), Ok(()));
+        assert_eq!(c.replication_factor.to_string(), "eu=2,us=1");
+        assert_eq!(
+            parse(&["--replication-factor", "5"]).replication_factor,
+            Replication::Each(5)
+        );
+        let long = "r".repeat(65);
+        for region in [long.as_str(), "eu west", "eu/1", "régió"] {
+            let err = parse(&["--region", region]).validate().unwrap_err();
+            assert!(err.contains("--region"), "{err}");
+        }
+        for region in ["", "eu-west-1", "dc_2.b", &"r".repeat(64)] {
+            let c = parse(&["--region", region]);
+            assert_eq!(c.validate(), Ok(()), "{region}");
+            assert_eq!(c.region, region);
+        }
         let err = parse(&["--listen", "nonsense"]).validate().unwrap_err();
         assert!(err.contains("--listen"), "{err}");
         let err = parse(&["--seeds", "ok:1,broken"]).validate().unwrap_err();

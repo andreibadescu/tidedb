@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tidedb_types::{Record, TokenRange};
 
 use crate::membership::MemberState;
+use crate::ring::{Location, Replication};
 
 pub const GOSSIP: &str = "/internal/v1/gossip";
 pub const JOIN: &str = "/internal/v1/join";
@@ -20,34 +21,77 @@ pub const SCAN: &str = "/internal/v1/scan";
 
 /// A field added at the end of a message after version 0.2. Postcard's `from_bytes` does not
 /// require the input to end after the fields it knows, so a 0.2 node ignores it; a message from
-/// a 0.2 node ends before it, which reads as `T::default()`. Only the last field of a message
-/// may be `Trailing`, so a decoding error swallowed here cannot hide a later field.
+/// a 0.2 node ends before it, which reads as [`Trailing::Missing`]. A field that is there but
+/// cannot be decoded reads as [`Trailing::Unreadable`] and is logged at debug level; the rest
+/// of the message stays usable. Only the last field of a message may be `Trailing`, so a
+/// decoding error kept here cannot hide a later field.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Trailing<T>(pub T);
+pub enum Trailing<T> {
+    Present(T),
+    /// The message ended before the field: the sender is a 0.2 node.
+    #[default]
+    Missing,
+    Unreadable,
+}
+
+impl<T> Trailing<T> {
+    pub fn value(self) -> Option<T> {
+        match self {
+            Trailing::Present(v) => Some(v),
+            Trailing::Missing | Trailing::Unreadable => None,
+        }
+    }
+
+    pub fn is_missing(&self) -> bool {
+        matches!(self, Trailing::Missing)
+    }
+}
 
 impl<T: Serialize> Serialize for Trailing<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(serializer)
+        match self {
+            Trailing::Present(v) => v.serialize(serializer),
+            // Writes nothing, like a 0.2 node.
+            Trailing::Missing | Trailing::Unreadable => serializer.serialize_unit(),
+        }
     }
 }
 
-impl<'de, T: Deserialize<'de> + Default> Deserialize<'de> for Trailing<T> {
+/// True if `error` is postcard's "the input ended" error, the one a message from a 0.2 node
+/// gives when its added field is read.
+fn is_end_of_input(error: &str) -> bool {
+    error == postcard::Error::DeserializeUnexpectedEnd.to_string()
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Trailing<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(Trailing(T::deserialize(deserializer).unwrap_or_default()))
+        match T::deserialize(deserializer) {
+            Ok(v) => Ok(Trailing::Present(v)),
+            Err(e) if is_end_of_input(&e.to_string()) => Ok(Trailing::Missing),
+            Err(e) => {
+                tracing::debug!(error = %e, "ignoring a field at the end of a message that could not be decoded");
+                Ok(Trailing::Unreadable)
+            }
+        }
     }
 }
 
-/// The zones of `members`, in order, to send after them.
-fn zones_of(members: &[MemberState]) -> Trailing<Vec<String>> {
-    Trailing(members.iter().map(|m| m.zone.clone()).collect())
+/// The locations of `members`, in order, to send after them.
+fn locations_of(members: &[MemberState]) -> Trailing<Vec<Location>> {
+    Trailing::Present(members.iter().map(|m| m.location.clone()).collect())
 }
 
-/// Puts the received zones back into the members they belong to. A list of another length
-/// (or none, from a 0.2 node) leaves every zone empty, which membership reads as "unknown".
-fn with_zones(mut members: Vec<MemberState>, zones: Trailing<Vec<String>>) -> Vec<MemberState> {
-    if zones.0.len() == members.len() {
-        for (m, z) in members.iter_mut().zip(zones.0) {
-            m.zone = z;
+/// Puts the received locations back into the members they belong to. A list of another length
+/// (or none, from a 0.2 node) leaves every location empty, which membership reads as "unknown".
+fn with_locations(
+    mut members: Vec<MemberState>,
+    locations: Trailing<Vec<Location>>,
+) -> Vec<MemberState> {
+    if let Some(locations) = locations.value()
+        && locations.len() == members.len()
+    {
+        for (m, l) in members.iter_mut().zip(locations) {
+            m.location = l;
         }
     }
     members
@@ -59,77 +103,118 @@ fn with_zones(mut members: Vec<MemberState>, zones: Trailing<Vec<String>>) -> Ve
 pub struct GossipMsg {
     pub cluster: String,
     pub members: Vec<MemberState>,
-    /// `zones[i]` is the zone of `members[i]` (added after 0.2).
-    pub zones: Trailing<Vec<String>>,
+    /// `locations[i]` is the zone and region of `members[i]` (added after 0.2).
+    pub locations: Trailing<Vec<Location>>,
 }
 
 impl GossipMsg {
     pub fn new(cluster: String, members: Vec<MemberState>) -> Self {
-        let zones = zones_of(&members);
+        let locations = locations_of(&members);
         GossipMsg {
             cluster,
             members,
-            zones,
+            locations,
         }
     }
 
-    /// The members with their zones.
+    /// True if the sender is a 0.2 node, which knows neither zones nor regions.
+    pub fn from_0_2(&self) -> bool {
+        self.locations.is_missing()
+    }
+
+    /// The members with their locations.
     pub fn into_members(self) -> Vec<MemberState> {
-        with_zones(self.members, self.zones)
+        with_locations(self.members, self.locations)
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GossipReply {
     pub members: Vec<MemberState>,
-    /// `zones[i]` is the zone of `members[i]` (added after 0.2).
-    pub zones: Trailing<Vec<String>>,
+    /// `locations[i]` is the zone and region of `members[i]` (added after 0.2).
+    pub locations: Trailing<Vec<Location>>,
 }
 
 impl GossipReply {
     pub fn new(members: Vec<MemberState>) -> Self {
-        let zones = zones_of(&members);
-        GossipReply { members, zones }
+        let locations = locations_of(&members);
+        GossipReply { members, locations }
     }
 
-    /// The members with their zones.
-    pub fn into_members(self) -> Vec<MemberState> {
-        with_zones(self.members, self.zones)
+    /// True if the sender is a 0.2 node.
+    pub fn from_0_2(&self) -> bool {
+        self.locations.is_missing()
     }
+
+    /// The members with their locations.
+    pub fn into_members(self) -> Vec<MemberState> {
+        with_locations(self.members, self.locations)
+    }
+}
+
+/// What a join request carries after the 0.2 fields.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinExtra {
+    /// The joining member's zone and region.
+    pub location: Location,
+    /// The joining node's replication setting in its canonical text form (`3`, `eu=2,us=1`).
+    pub replication: String,
 }
 
 /// Sent by a starting node to a seed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JoinRequest {
     pub cluster: String,
+    /// The replication factor as 0.2 nodes read it: the number, or 0 for a list of regions.
     pub replication_factor: usize,
     pub vnodes: usize,
     pub member: MemberState,
-    /// The zone of `member` (added after 0.2).
-    pub zone: Trailing<String>,
+    /// Added after 0.2.
+    pub extra: Trailing<JoinExtra>,
 }
 
 impl JoinRequest {
     pub fn new(
         cluster: String,
-        replication_factor: usize,
+        replication: &Replication,
         vnodes: usize,
         member: MemberState,
     ) -> Self {
-        let zone = Trailing(member.zone.clone());
+        let extra = Trailing::Present(JoinExtra {
+            location: member.location.clone(),
+            replication: replication.to_string(),
+        });
         JoinRequest {
             cluster,
-            replication_factor,
+            replication_factor: replication.legacy_factor(),
             vnodes,
             member,
-            zone,
+            extra,
         }
     }
 
-    /// The joining member with its zone.
+    /// True if the sender is a 0.2 node.
+    pub fn from_0_2(&self) -> bool {
+        self.extra.is_missing()
+    }
+
+    /// The joining node's replication setting as text: its own from a newer node, the number
+    /// from a 0.2 node.
+    pub fn replication(&self) -> String {
+        match &self.extra {
+            Trailing::Present(extra) => extra.replication.clone(),
+            Trailing::Missing | Trailing::Unreadable => self.replication_factor.to_string(),
+        }
+    }
+
+    /// The joining member with its location.
     pub fn member(&self) -> MemberState {
+        let location = match &self.extra {
+            Trailing::Present(extra) => extra.location.clone(),
+            Trailing::Missing | Trailing::Unreadable => Location::default(),
+        };
         MemberState {
-            zone: self.zone.0.clone(),
+            location,
             ..self.member.clone()
         }
     }
@@ -139,8 +224,8 @@ impl JoinRequest {
 pub enum JoinReply {
     Accepted {
         members: Vec<MemberState>,
-        /// `zones[i]` is the zone of `members[i]` (added after 0.2).
-        zones: Trailing<Vec<String>>,
+        /// `locations[i]` is the zone and region of `members[i]` (added after 0.2).
+        locations: Trailing<Vec<Location>>,
     },
     Refused {
         reason: String,
@@ -149,14 +234,19 @@ pub enum JoinReply {
 
 impl JoinReply {
     pub fn accepted(members: Vec<MemberState>) -> Self {
-        let zones = zones_of(&members);
-        JoinReply::Accepted { members, zones }
+        let locations = locations_of(&members);
+        JoinReply::Accepted { members, locations }
     }
 
-    /// The members of an accepted join with their zones (none for a refusal).
+    /// True if the reply accepts the join and comes from a 0.2 node.
+    pub fn from_0_2(&self) -> bool {
+        matches!(self, JoinReply::Accepted { locations, .. } if locations.is_missing())
+    }
+
+    /// The members of an accepted join with their locations (none for a refusal).
     pub fn into_members(self) -> Vec<MemberState> {
         match self {
-            JoinReply::Accepted { members, zones } => with_zones(members, zones),
+            JoinReply::Accepted { members, locations } => with_locations(members, locations),
             JoinReply::Refused { .. } => Vec::new(),
         }
     }
@@ -288,7 +378,7 @@ mod tests {
         }
     }
 
-    fn member(id: u128, zone: &str, status: Status) -> MemberState {
+    fn member(id: u128, region: &str, zone: &str, status: Status) -> MemberState {
         MemberState {
             id: Uuid::from_u128(id),
             peer_addr: format!("10.0.0.{id}:7071"),
@@ -298,15 +388,15 @@ mod tests {
             status,
             tokens: vec![id as u64, 1 << 63, u64::MAX - id as u64],
             left_at_ms: 0,
-            zone: zone.into(),
+            location: Location::new(region, zone),
         }
     }
 
     fn members() -> Vec<MemberState> {
         vec![
-            member(1, "eu-west-1a", Status::Up),
-            member(2, "", Status::Joining),
-            member(3, "eu-west-1c", Status::Leaving),
+            member(1, "eu-west", "eu-west-1a", Status::Up),
+            member(2, "", "", Status::Joining),
+            member(3, "us-east", "", Status::Leaving),
         ]
     }
 
@@ -329,11 +419,11 @@ mod tests {
         }
     }
 
-    fn without_zones(members: &[MemberState]) -> Vec<MemberState> {
+    fn without_locations(members: &[MemberState]) -> Vec<MemberState> {
         members
             .iter()
             .map(|m| MemberState {
-                zone: String::new(),
+                location: Location::default(),
                 ..m.clone()
             })
             .collect()
@@ -348,24 +438,31 @@ mod tests {
         let read: v0_2::GossipMsg = postcard::from_bytes(&bytes).unwrap();
         assert_eq!((read.cluster.as_str(), &read.members), ("prod", &olds));
         let back: GossipMsg = postcard::from_bytes(&bytes).unwrap();
+        assert!(!back.from_0_2());
         assert_eq!(back.into_members(), ms);
 
         let bytes = postcard::to_allocvec(&GossipReply::new(ms.clone())).unwrap();
         let read: v0_2::GossipReply = postcard::from_bytes(&bytes).unwrap();
         assert_eq!(read.members, olds);
         let back: GossipReply = postcard::from_bytes(&bytes).unwrap();
+        assert!(!back.from_0_2());
         assert_eq!(back.into_members(), ms);
 
-        let req = JoinRequest::new("prod".into(), 3, 128, ms[0].clone());
-        let bytes = postcard::to_allocvec(&req).unwrap();
-        let read: v0_2::JoinRequest = postcard::from_bytes(&bytes).unwrap();
-        assert_eq!(
-            (read.cluster.as_str(), read.replication_factor, read.vnodes),
-            ("prod", 3, 128)
-        );
-        assert_eq!(read.member, olds[0]);
-        let back: JoinRequest = postcard::from_bytes(&bytes).unwrap();
-        assert_eq!(back.member(), ms[0]);
+        for (replication, legacy) in [("3", 3), ("eu-west=2,us-east=1", 0)] {
+            let replication: Replication = replication.parse().unwrap();
+            let req = JoinRequest::new("prod".into(), &replication, 128, ms[0].clone());
+            let bytes = postcard::to_allocvec(&req).unwrap();
+            let read: v0_2::JoinRequest = postcard::from_bytes(&bytes).unwrap();
+            assert_eq!(
+                (read.cluster.as_str(), read.replication_factor, read.vnodes),
+                ("prod", legacy, 128)
+            );
+            assert_eq!(read.member, olds[0]);
+            let back: JoinRequest = postcard::from_bytes(&bytes).unwrap();
+            assert!(!back.from_0_2());
+            assert_eq!(back.member(), ms[0]);
+            assert_eq!(back.replication(), replication.to_string());
+        }
 
         let bytes = postcard::to_allocvec(&JoinReply::accepted(ms.clone())).unwrap();
         match postcard::from_bytes::<v0_2::JoinReply>(&bytes).unwrap() {
@@ -373,6 +470,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         let back: JoinReply = postcard::from_bytes(&bytes).unwrap();
+        assert!(!back.from_0_2());
         assert_eq!(back.into_members(), ms);
         let refused = JoinReply::Refused {
             reason: "no".into(),
@@ -382,13 +480,18 @@ mod tests {
             postcard::from_bytes::<v0_2::JoinReply>(&bytes).unwrap(),
             v0_2::JoinReply::Refused { reason } if reason == "no"
         ));
+        assert!(
+            !postcard::from_bytes::<JoinReply>(&bytes)
+                .unwrap()
+                .from_0_2()
+        );
     }
 
     #[test]
-    fn messages_from_0_2_nodes_read_without_zones() {
+    fn messages_from_0_2_nodes_read_without_locations() {
         let ms = members();
         let olds: Vec<v0_2::MemberState> = ms.iter().map(old).collect();
-        let plain = without_zones(&ms);
+        let plain = without_locations(&ms);
 
         let bytes = postcard::to_allocvec(&v0_2::GossipMsg {
             cluster: "prod".into(),
@@ -397,6 +500,7 @@ mod tests {
         .unwrap();
         let msg: GossipMsg = postcard::from_bytes(&bytes).unwrap();
         assert_eq!(msg.cluster, "prod");
+        assert!(msg.from_0_2());
         assert_eq!(msg.into_members(), plain);
 
         let bytes = postcard::to_allocvec(&v0_2::GossipReply {
@@ -404,6 +508,7 @@ mod tests {
         })
         .unwrap();
         let reply: GossipReply = postcard::from_bytes(&bytes).unwrap();
+        assert!(reply.from_0_2());
         assert_eq!(reply.into_members(), plain);
 
         let bytes = postcard::to_allocvec(&v0_2::JoinRequest {
@@ -415,6 +520,8 @@ mod tests {
         .unwrap();
         let req: JoinRequest = postcard::from_bytes(&bytes).unwrap();
         assert_eq!((req.replication_factor, req.vnodes), (3, 128));
+        assert!(req.from_0_2());
+        assert_eq!(req.replication(), "3");
         assert_eq!(req.member(), plain[0]);
 
         let bytes = postcard::to_allocvec(&v0_2::JoinReply::Accepted {
@@ -422,17 +529,48 @@ mod tests {
         })
         .unwrap();
         let reply: JoinReply = postcard::from_bytes(&bytes).unwrap();
-        assert!(matches!(&reply, JoinReply::Accepted { zones, .. } if zones.0.is_empty()));
+        assert!(reply.from_0_2());
         assert_eq!(reply.into_members(), plain);
     }
 
     #[test]
-    fn a_zone_list_of_the_wrong_length_is_ignored() {
+    fn a_location_list_of_the_wrong_length_is_ignored() {
         let ms = members();
         let mut msg = GossipMsg::new("prod".into(), ms.clone());
-        msg.zones.0.pop();
+        if let Trailing::Present(list) = &mut msg.locations {
+            list.pop();
+        }
         let bytes = postcard::to_allocvec(&msg).unwrap();
         let back: GossipMsg = postcard::from_bytes(&bytes).unwrap();
-        assert_eq!(back.into_members(), without_zones(&ms));
+        assert!(!back.from_0_2());
+        assert_eq!(back.into_members(), without_locations(&ms));
+    }
+
+    #[test]
+    fn an_unreadable_trailing_field_is_not_a_0_2_sender() {
+        let ms = members();
+        let olds: Vec<v0_2::MemberState> = ms.iter().map(old).collect();
+        let head = postcard::to_allocvec(&v0_2::GossipMsg {
+            cluster: "prod".into(),
+            members: olds,
+        })
+        .unwrap();
+        // A list of one location whose zone is 2 bytes of invalid UTF-8.
+        let mut damaged = head.clone();
+        damaged.extend_from_slice(&[1, 2, 0xff, 0xfe, 0]);
+        let msg: GossipMsg = postcard::from_bytes(&damaged).unwrap();
+        assert_eq!(msg.locations, Trailing::Unreadable);
+        assert!(!msg.from_0_2(), "a damaged field is not a 0.2 sender");
+        assert_eq!(msg.into_members(), without_locations(&ms));
+        // The same message without the field is a 0.2 sender.
+        let msg: GossipMsg = postcard::from_bytes(&head).unwrap();
+        assert_eq!(msg.locations, Trailing::Missing);
+        // The end-of-input error is told apart from the others by its text.
+        let end = postcard::from_bytes::<String>(&[]).unwrap_err().to_string();
+        let utf8 = postcard::from_bytes::<String>(&[2, 0xff, 0xfe])
+            .unwrap_err()
+            .to_string();
+        assert!(is_end_of_input(&end), "{end}");
+        assert!(!is_end_of_input(&utf8), "{utf8}");
     }
 }

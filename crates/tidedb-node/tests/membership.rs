@@ -60,7 +60,7 @@ async fn members_are_discovered_indirectly_through_gossip() {
 async fn mismatched_replication_factor_is_refused() {
     let mut c = TestCluster::start(1).await;
     let mut cfg = c.new_config();
-    cfg.replication_factor = 2;
+    cfg.replication_factor = tidedb_node::ring::Replication::Each(2);
     let mut node = RunningNode::start(cfg, StartOptions::default())
         .await
         .unwrap();

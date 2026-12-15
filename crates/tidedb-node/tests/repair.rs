@@ -11,7 +11,7 @@ use tidedb_types::{Record, Timestamp};
 const DEADLINE: Duration = Duration::from_secs(20);
 
 fn rf2(_: usize, c: &mut tidedb_node::Config) {
-    c.replication_factor = 2;
+    c.replication_factor = tidedb_node::ring::Replication::Each(2);
 }
 
 /// Writes the same records straight into each node's storage (no coordination).

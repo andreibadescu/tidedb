@@ -44,9 +44,10 @@ and exits with code 2 and a message naming the bad setting if one is invalid.
 | `--data-dir` | `TIDEDB_DATA_DIR` | `./data` | Directory for SSTables, the write-ahead log, hints and the node identity |
 | `--cluster-name` | `TIDEDB_CLUSTER_NAME` | `tidedb` | Name of the cluster. A node refuses to join a cluster with a different name |
 | `--seeds` | `TIDEDB_SEEDS` | empty | Comma-separated peer addresses of seed nodes used to join the cluster. Empty, or only this node's own address: start a new cluster |
-| `--replication-factor` | `TIDEDB_REPLICATION_FACTOR` | `3` | Number of copies of every key (N). Must be the same on every node |
+| `--replication-factor` | `TIDEDB_REPLICATION_FACTOR` | `3` | Copies of every key: a number N (N copies in each region; without regions, N copies), or a list `REGION=N,...` such as `eu-west=3,us-east=2` (regions not listed hold none). Must be the same on every node. |
 | `--vnodes` | `TIDEDB_VNODES` | `128` | Positions on the hash ring per node (virtual nodes). Must be the same on every node |
 | `--zone` | `TIDEDB_ZONE` | none | Failure domain of this node (a rack or availability zone): the copies of a key go to different zones first. Fixed when the data directory is created. See [Zones](#zones) |
+| `--region` | `TIDEDB_REGION` | none | Region of this node (a data centre, far from the others; zones are places inside it): each region holds its own copies. Fixed when the data directory is created. |
 | `--request-timeout-ms` | `TIDEDB_REQUEST_TIMEOUT_MS` | `2000` | Time a coordinator waits for replicas before failing a request |
 | `--gossip-interval-ms` | `TIDEDB_GOSSIP_INTERVAL_MS` | `1000` | Time between gossip rounds |
 | `--failure-timeout-ms` | `TIDEDB_FAILURE_TIMEOUT_MS` | `5000` | A peer with no new heartbeat for this long is marked down |

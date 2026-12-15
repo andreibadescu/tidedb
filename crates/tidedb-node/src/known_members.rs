@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::membership::{MemberState, Status};
+use crate::ring::Location;
 
 const FILE: &str = "members.json";
 
@@ -23,13 +24,16 @@ struct Stored {
     members: Vec<StoredMember>,
 }
 
-/// A member state as gossip carries it, plus the zone, which gossip carries beside it.
+/// A member state as gossip carries it, plus the zone and region, which gossip carries beside
+/// it. A file written before regions has no `region` and reads as none.
 #[derive(Serialize, Deserialize)]
 struct StoredMember {
     #[serde(flatten)]
     state: MemberState,
     #[serde(default)]
     zone: String,
+    #[serde(default)]
+    region: String,
 }
 
 pub fn path(dir: &Path) -> PathBuf {
@@ -65,7 +69,7 @@ pub fn load(dir: &Path) -> Result<Vec<MemberState>, String> {
         .members
         .into_iter()
         .map(|m| MemberState {
-            zone: m.zone,
+            location: Location::new(m.region, m.zone),
             ..m.state
         })
         .collect())
@@ -81,7 +85,8 @@ pub fn save(dir: &Path, members: &[MemberState], fsync: bool) -> std::io::Result
             .iter()
             .map(|m| StoredMember {
                 state: m.clone(),
-                zone: m.zone.clone(),
+                zone: m.location.zone.clone(),
+                region: m.location.region.clone(),
             })
             .collect(),
     };
@@ -102,7 +107,7 @@ pub fn save(dir: &Path, members: &[MemberState], fsync: bool) -> std::io::Result
 
 /// What must change for the file to be written again: heartbeats change only the version, so
 /// a steady cluster does not rewrite it.
-pub type Fingerprint = Vec<(Uuid, String, String, u64, Status, String)>;
+pub type Fingerprint = Vec<(Uuid, String, String, u64, Status, Location)>;
 
 pub fn fingerprint(members: &[MemberState]) -> Fingerprint {
     let mut f: Fingerprint = members
@@ -114,7 +119,7 @@ pub fn fingerprint(members: &[MemberState]) -> Fingerprint {
                 m.client_addr.clone(),
                 m.generation,
                 m.status,
-                m.zone.clone(),
+                m.location.clone(),
             )
         })
         .collect();
@@ -127,6 +132,10 @@ mod tests {
     use super::*;
 
     fn member(id: u128, zone: &str) -> MemberState {
+        in_region(id, "", zone)
+    }
+
+    fn in_region(id: u128, region: &str, zone: &str) -> MemberState {
         MemberState {
             id: Uuid::from_u128(id),
             peer_addr: format!("10.0.0.{id}:7071"),
@@ -136,7 +145,7 @@ mod tests {
             status: Status::Up,
             tokens: vec![1, 2, 3],
             left_at_ms: 0,
-            zone: zone.into(),
+            location: Location::new(region, zone),
         }
     }
 
@@ -149,10 +158,25 @@ mod tests {
         assert_eq!(load(dir.path()).unwrap(), members);
         assert!(!dir.path().join("members.json.tmp").exists());
         // The durable path (the default outside tests) writes the same file.
-        let more = vec![member(1, "a"), member(2, ""), member(3, "b")];
+        let more = vec![member(1, "a"), member(2, ""), in_region(3, "eu-west", "b")];
         save(dir.path(), &more, true).unwrap();
         assert_eq!(load(dir.path()).unwrap(), more);
         assert!(!dir.path().join("members.json.tmp").exists());
+    }
+
+    #[test]
+    fn a_file_from_before_regions_reads_without_regions() {
+        let dir = tempfile::tempdir().unwrap();
+        save(dir.path(), &[member(1, "a")], false).unwrap();
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path(dir.path())).unwrap()).unwrap();
+        json["members"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("region")
+            .expect("the file names the region");
+        std::fs::write(path(dir.path()), json.to_string()).unwrap();
+        assert_eq!(load(dir.path()).unwrap(), vec![member(1, "a")]);
     }
 
     #[test]
@@ -194,5 +218,12 @@ mod tests {
         assert_eq!(fingerprint(&a), fingerprint(&b));
         b[1].status = Status::Leaving;
         assert_ne!(fingerprint(&a), fingerprint(&b));
+        let mut c = a.clone();
+        c[0].location.region = "eu-west".into();
+        assert_ne!(
+            fingerprint(&a),
+            fingerprint(&c),
+            "a region change is written"
+        );
     }
 }

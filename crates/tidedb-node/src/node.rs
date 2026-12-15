@@ -17,7 +17,7 @@ use crate::hints::HintStore;
 use crate::identity::Identity;
 use crate::membership::{MemberState, Membership, RingChange, Status};
 use crate::metrics::{Exposition, Metrics};
-use crate::ring::tokens_for;
+use crate::ring::{Location, tokens_for};
 use crate::transport::Transport;
 
 /// Result of a successful write.
@@ -55,6 +55,8 @@ pub struct Node {
     pub warnings: Mutex<Vec<String>>,
     /// What `members.json` last held, so it is written only when the members change.
     pub(crate) members_saved: Mutex<crate::known_members::Fingerprint>,
+    /// Limits the warning about 0.2 nodes to one a minute.
+    pub(crate) old_peer_warning: crate::gossip::Throttle,
 }
 
 pub(crate) struct NodeParts {
@@ -85,11 +87,11 @@ impl Node {
             },
             tokens: tokens_for(id.node_id, parts.config.vnodes),
             left_at_ms: 0,
-            zone: id.zone.clone(),
+            location: Location::new(id.region.clone(), id.zone.clone()),
         };
         let membership = Membership::new(
             me,
-            parts.config.replication_factor,
+            parts.config.replication_factor.clone(),
             parts.config.failure_timeout(),
             Duration::from_secs(parts.config.left_retention_secs),
         );
@@ -118,6 +120,7 @@ impl Node {
             decommission_run: Mutex::new(None),
             warnings: Mutex::new(Vec::new()),
             members_saved: Mutex::new(Vec::new()),
+            old_peer_warning: crate::gossip::Throttle::new(Duration::from_secs(60)),
         }))
     }
 
@@ -211,7 +214,8 @@ impl Node {
         let shares = self.membership.current_ring().primary_shares();
         ClusterStatus {
             cluster_name: self.config.cluster_name.clone(),
-            replication_factor: self.config.replication_factor,
+            replication_factor: self.config.replication_factor.max_copies(),
+            replication: self.config.replication_factor.to_string(),
             vnodes: self.config.vnodes,
             node_id: self.id.to_string(),
             members: self
@@ -222,7 +226,8 @@ impl Node {
                     node_id: m.state.id.to_string(),
                     address: m.state.client_addr.clone(),
                     peer_address: m.state.peer_addr.clone(),
-                    zone: m.state.zone.clone(),
+                    zone: m.state.location.zone.clone(),
+                    region: m.state.location.region.clone(),
                     status: m.status_str().into(),
                     generation: m.state.generation,
                     positions: m.state.tokens.len(),

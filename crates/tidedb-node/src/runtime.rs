@@ -100,6 +100,7 @@ pub fn prepare(config: Config) -> anyhow::Result<Prepared> {
         &config.data_dir,
         &config.cluster_name,
         &config.zone,
+        &config.region,
         SystemClock.now_ms(),
     )?;
     Ok(Prepared {

@@ -194,7 +194,7 @@ async fn cluster_status_shows_one_row_per_node() {
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert!(lines[0].contains("replication factor 3"), "{}", out.stdout);
     let header = lines.iter().position(|l| l.contains("NODE ID")).unwrap();
-    for col in ["NODE ID", "ADDRESS", "ZONE", "STATUS", "OWNS"] {
+    for col in ["NODE ID", "ADDRESS", "REGION", "ZONE", "STATUS", "OWNS"] {
         assert!(lines[header].contains(col), "{}", lines[header]);
     }
     let rows: Vec<&&str> = lines[header + 1..]
@@ -254,6 +254,49 @@ async fn cluster_status_shows_zones() {
         .collect();
     from_json.sort_unstable();
     assert_eq!(from_json, zones);
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn cluster_status_shows_regions() {
+    let places = [("eu", "a"), ("eu", "b"), ("us", "a")];
+    let c = Cluster::start_with(3, |i, config| {
+        config.region = places[i].0.into();
+        config.zone = places[i].1.into();
+        config.replication_factor = "eu=2,us=1".parse().unwrap();
+    })
+    .await;
+    let out = tidedb(&c.addr(0), &["cluster", "status"], None).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    assert!(
+        lines[0].contains("replication factor eu=2,us=1"),
+        "{}",
+        out.stdout
+    );
+    let header = lines.iter().position(|l| l.contains("NODE ID")).unwrap();
+    let region_col = lines[header].find("REGION").unwrap();
+    let zone_col = lines[header].find("ZONE").unwrap();
+    for (i, (region, zone)) in places.iter().enumerate() {
+        let id = c.nodes[i].node().unwrap().id.to_string();
+        let row = lines
+            .iter()
+            .find(|l| l.contains(&id[..8]))
+            .unwrap_or_else(|| panic!("no row for {id}: {}", out.stdout));
+        assert_eq!(row[region_col..zone_col].trim(), *region, "{}", out.stdout);
+        assert!(row[zone_col..].starts_with(zone), "{}", out.stdout);
+    }
+    let json = tidedb(&c.addr(1), &["cluster", "status", "--json"], None).await;
+    let v: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(v["replication"], "eu=2,us=1");
+    let mut regions: Vec<&str> = v["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["region"].as_str().unwrap())
+        .collect();
+    regions.sort_unstable();
+    assert_eq!(regions, ["eu", "eu", "us"]);
     c.shutdown().await;
 }
 

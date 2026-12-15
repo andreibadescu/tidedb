@@ -297,6 +297,7 @@ mod tests {
             address: format!("{STS}-{ordinal}.{STS}-peer.ns.svc.cluster.local:7070"),
             peer_address: String::new(),
             zone: String::new(),
+            region: String::new(),
             status: status.into(),
             generation: 1,
             positions: 128,

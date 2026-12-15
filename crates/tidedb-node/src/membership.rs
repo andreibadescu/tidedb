@@ -6,9 +6,9 @@
 //! Whether a peer is *down* is decided locally (no fresh heartbeat for `failure_timeout`) and
 //! never gossiped, so one confused node cannot convince the others that a peer died.
 //!
-//! A member's zone never changes (its identity pins it), so once known it is kept: a newer
-//! state that arrives without a zone (relayed by a 0.2 node, which does not know zones) keeps
-//! it, and any state with a zone fills in a missing one.
+//! A member's location (zone and region) never changes (its identity pins it), so once known
+//! it is kept: a newer state that arrives without one (relayed by a 0.2 node, which does not
+//! know locations) keeps it, and any state with a location fills in a missing one.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::logging::short;
-use crate::ring::Ring;
+use crate::ring::{Location, Replication, Ring};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Status {
@@ -54,10 +54,10 @@ pub struct MemberState {
     pub tokens: Vec<u64>,
     /// Wall-clock time the member was marked left (0 otherwise).
     pub left_at_ms: u64,
-    /// The member's zone (empty: none or not known yet). Not part of the 0.2 layout: messages
-    /// carry it after their other fields (see `protocol::Trailing`).
+    /// The member's zone and region (empty: none or not known yet). Not part of the 0.2 layout:
+    /// messages carry it after their other fields (see `protocol::Trailing`).
     #[serde(skip)]
-    pub zone: String,
+    pub location: Location,
 }
 
 impl MemberState {
@@ -105,7 +105,7 @@ impl MemberView {
 }
 
 struct Rings {
-    signature: Vec<(Uuid, Status, String)>,
+    signature: Vec<(Uuid, Status, Location)>,
     /// Members that own data now (`up`, `leaving`; including down ones).
     current: Arc<Ring>,
     /// Members that will own data once joins and leaves finish (`up`, `joining`).
@@ -114,7 +114,7 @@ struct Rings {
 
 pub struct Membership {
     me: Uuid,
-    rf: usize,
+    replication: Replication,
     failure_timeout: Duration,
     left_retention_ms: u64,
     members: Mutex<HashMap<Uuid, Entry>>,
@@ -124,7 +124,7 @@ pub struct Membership {
 impl Membership {
     pub fn new(
         me: MemberState,
-        rf: usize,
+        replication: Replication,
         failure_timeout: Duration,
         left_retention: Duration,
     ) -> Self {
@@ -140,7 +140,7 @@ impl Membership {
         );
         let m = Membership {
             me: id,
-            rf,
+            replication,
             failure_timeout,
             left_retention_ms: left_retention.as_millis() as u64,
             members: Mutex::new(members),
@@ -208,8 +208,8 @@ impl Membership {
                 // A member that left stays gone, even if old gossip or a restarted process says otherwise.
                 Some(e) if e.state.status == Status::Left && state.status != Status::Left => {}
                 Some(e) if state.newer_than(&e.state) => {
-                    if state.zone.is_empty() {
-                        state.zone = e.state.zone.clone();
+                    if state.location.is_empty() {
+                        state.location = e.state.location.clone();
                     }
                     if e.state.peer_addr != state.peer_addr {
                         tracing::info!(peer = short(&state.id.to_string()), old = %e.state.peer_addr, new = %state.peer_addr, "peer address changed");
@@ -229,8 +229,8 @@ impl Membership {
                     e.alive = true;
                 }
                 Some(e) => {
-                    if e.state.zone.is_empty() && !state.zone.is_empty() {
-                        e.state.zone = state.zone;
+                    if e.state.location.is_empty() && !state.location.is_empty() {
+                        e.state.location = state.location;
                     }
                 }
                 None => {
@@ -379,10 +379,10 @@ impl Membership {
 
     /// Rebuilds the rings if the set of data-owning members changed.
     fn rebuild(&self, members: &HashMap<Uuid, Entry>) -> Option<RingChange> {
-        let mut signature: Vec<(Uuid, Status, String)> = members
+        let mut signature: Vec<(Uuid, Status, Location)> = members
             .values()
             .filter(|e| e.state.status != Status::Left)
-            .map(|e| (e.state.id, e.state.status, e.state.zone.clone()))
+            .map(|e| (e.state.id, e.state.status, e.state.location.clone()))
             .collect();
         signature.sort_by_key(|(id, _, _)| *id);
         let mut rings = self.rings.write().unwrap();
@@ -390,12 +390,12 @@ impl Membership {
             return None;
         }
         let pick = |wanted: &[Status]| {
-            Arc::new(Ring::with_zones(
+            Arc::new(Ring::with_locations(
                 members
                     .values()
                     .filter(|e| wanted.contains(&e.state.status))
-                    .map(|e| (e.state.id, e.state.zone.clone(), e.state.tokens.clone())),
-                self.rf,
+                    .map(|e| (e.state.id, e.state.location.clone(), e.state.tokens.clone())),
+                self.replication.clone(),
             ))
         };
         let current = pick(&[Status::Up, Status::Leaving]);
@@ -422,14 +422,14 @@ mod tests {
             status,
             tokens: crate::ring::tokens_for(Uuid::from_u128(id), 8),
             left_at_ms: 0,
-            zone: String::new(),
+            location: Location::default(),
         }
     }
 
     fn membership() -> Membership {
         Membership::new(
             state(1, 1, 0, Status::Up),
-            3,
+            Replication::Each(3),
             Duration::from_millis(100),
             Duration::from_secs(60),
         )
@@ -469,10 +469,10 @@ mod tests {
     }
 
     #[test]
-    fn known_zones_are_kept_and_rebuild_the_ring() {
+    fn known_locations_are_kept_and_rebuild_the_ring() {
         let m = membership();
         let zoned = |id, version, zone: &str| MemberState {
-            zone: zone.into(),
+            location: Location::new(format!("r-{zone}"), zone),
             ..state(id, 1, version, Status::Up)
         };
         // Node 2 first arrives without its zone (from a 0.2 relay), then with it at the same version.
@@ -484,18 +484,21 @@ mod tests {
             learned.ring_change.is_some(),
             "learning a zone rebuilds the ring"
         );
-        assert_eq!(m.current_ring().zone_of(Uuid::from_u128(2)), "b");
+        assert_eq!(m.current_ring().region_of(Uuid::from_u128(2)), "r-b");
         // A newer heartbeat without the zone keeps it, and does not rebuild the ring.
         let newer = m.merge(vec![state(2, 1, 9, Status::Up)]);
         assert!(newer.ring_change.is_none());
         let seen = m.get(Uuid::from_u128(2)).unwrap().state;
-        assert_eq!((seen.version, seen.zone.as_str()), (9, "b"));
+        assert_eq!((seen.version, seen.location.zone.as_str()), (9, "b"));
         // A state change carries the zone along.
         m.merge(vec![state(2, 1, 10, Status::Leaving)]);
-        assert_eq!(m.current_ring().zone_of(Uuid::from_u128(2)), "b");
+        assert_eq!(m.current_ring().region_of(Uuid::from_u128(2)), "r-b");
         // An older state never changes a known zone.
         m.merge(vec![zoned(2, 3, "c")]);
-        assert_eq!(m.get(Uuid::from_u128(2)).unwrap().state.zone, "b");
+        assert_eq!(
+            m.get(Uuid::from_u128(2)).unwrap().state.location,
+            Location::new("r-b", "b")
+        );
         // New members arrive with their zone, and the snapshot gossips it on.
         m.merge(vec![zoned(3, 1, "c")]);
         let snapshot = m.snapshot();
@@ -503,8 +506,9 @@ mod tests {
             .iter()
             .find(|s| s.id == Uuid::from_u128(3))
             .unwrap();
-        assert_eq!(three.zone, "c");
+        assert_eq!(three.location, Location::new("r-c", "c"));
         assert_eq!(m.future_ring().zone_of(Uuid::from_u128(3)), "c");
+        assert_eq!(m.future_ring().region_of(Uuid::from_u128(3)), "r-c");
     }
 
     #[test]

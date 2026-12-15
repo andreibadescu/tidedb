@@ -1,7 +1,7 @@
 //! Joining the cluster through seeds, and the gossip loop that keeps membership up to date.
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use rand::seq::IndexedRandom;
 use uuid::Uuid;
@@ -10,6 +10,37 @@ use crate::logging::short;
 use crate::membership::{MemberState, RingChange, Status};
 use crate::node::Node;
 use crate::protocol::{GOSSIP, GossipMsg, GossipReply, JOIN, JoinReply, JoinRequest};
+
+/// Lets something through at most once per `every` (a warning that would repeat every round).
+pub(crate) struct Throttle {
+    every: Duration,
+    last: Mutex<Option<Instant>>,
+}
+
+impl Throttle {
+    pub(crate) fn new(every: Duration) -> Self {
+        Throttle {
+            every,
+            last: Mutex::new(None),
+        }
+    }
+
+    /// True the first time, then again once `every` has passed since the last `true`.
+    pub(crate) fn allow(&self, now: Instant) -> bool {
+        let mut last = self.last.lock().unwrap();
+        if last.is_some_and(|t| now.duration_since(t) < self.every) {
+            return false;
+        }
+        *last = Some(now);
+        true
+    }
+}
+
+/// Whether a message from a 0.2 node deserves a warning: only while zones or regions are in
+/// use (0.2 nodes ignore them and place keys differently), and at most once per throttle period.
+pub(crate) fn warn_about_0_2(locations_in_use: bool, throttle: &Throttle, now: Instant) -> bool {
+    locations_in_use && throttle.allow(now)
+}
 
 impl Node {
     fn other_seeds(&self) -> Vec<String> {
@@ -34,8 +65,27 @@ impl Node {
                 self.config.cluster_name, msg.cluster
             ));
         }
+        self.note_sender(msg.from_0_2());
         self.apply_gossip(msg.into_members());
         Ok(GossipReply::new(self.membership.snapshot()))
+    }
+
+    /// Logs a warning (at most once a minute) when a message came from a 0.2 node while this
+    /// node or a known member has a zone or a region.
+    pub(crate) fn note_sender(&self, from_0_2: bool) {
+        if !from_0_2 {
+            return;
+        }
+        let in_use = self
+            .membership
+            .snapshot()
+            .iter()
+            .any(|m| !m.location.is_empty());
+        if warn_about_0_2(in_use, &self.old_peer_warning, Instant::now()) {
+            tracing::warn!(
+                "a node of version 0.2 is in the cluster: it ignores zones and regions and places keys differently; upgrade every node before using zones or regions"
+            );
+        }
     }
 
     /// Handles a join request (this node acts as a seed).
@@ -50,12 +100,16 @@ impl Node {
                 self.config.cluster_name, req.cluster
             ));
         }
-        if req.replication_factor != self.config.replication_factor {
+        // Compared as canonical text, which also covers a 0.2 joiner (its number) against a
+        // cluster with a list of regions.
+        let theirs = req.replication();
+        if theirs != self.config.replication_factor.to_string() {
             return refuse(format!(
-                "replication factor mismatch: the cluster uses {}, the joining node has {}",
-                self.config.replication_factor, req.replication_factor
+                "replication factor mismatch: the cluster uses {}, the joining node has {theirs}",
+                self.config.replication_factor
             ));
         }
+        self.note_sender(req.from_0_2());
         if req.vnodes != self.config.vnodes {
             return refuse(format!(
                 "vnodes mismatch: the cluster uses {}, the joining node has {}",
@@ -135,7 +189,10 @@ impl Node {
         });
         for (addr, reply) in targets.iter().zip(futures::future::join_all(calls).await) {
             match reply {
-                Ok(reply) => self.apply_gossip(reply.into_members()),
+                Ok(reply) => {
+                    self.note_sender(reply.from_0_2());
+                    self.apply_gossip(reply.into_members())
+                }
                 Err(e) => tracing::debug!(peer = %addr, error = %e, "gossip failed"),
             }
         }
@@ -202,7 +259,7 @@ impl Node {
         let joined_via = loop {
             let req = JoinRequest::new(
                 self.config.cluster_name.clone(),
-                self.config.replication_factor,
+                &self.config.replication_factor,
                 self.config.vnodes,
                 self.membership.me(),
             );
@@ -214,6 +271,7 @@ impl Node {
                     .await
                 {
                     Ok(reply @ JoinReply::Accepted { .. }) => {
+                        self.note_sender(reply.from_0_2());
                         self.apply_gossip(reply.into_members());
                         accepted = Some(seed.clone());
                         break;
@@ -265,5 +323,45 @@ impl Node {
     /// Short ID of a member, for logs.
     pub fn short_id(id: Uuid) -> String {
         short(&id.to_string()).to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warning_about_0_2_nodes_needs_locations_and_waits_a_minute() {
+        let start = Instant::now();
+        let quiet = Throttle::new(Duration::from_secs(60));
+        assert!(
+            !warn_about_0_2(false, &quiet, start),
+            "no zones or regions: no warning"
+        );
+        assert!(!warn_about_0_2(
+            false,
+            &quiet,
+            start + Duration::from_secs(1)
+        ));
+        let throttle = Throttle::new(Duration::from_secs(60));
+        assert!(warn_about_0_2(true, &throttle, start));
+        assert!(
+            !warn_about_0_2(true, &throttle, start + Duration::from_secs(30)),
+            "twice within a minute"
+        );
+        assert!(!warn_about_0_2(
+            true,
+            &throttle,
+            start + Duration::from_secs(59)
+        ));
+        assert!(
+            warn_about_0_2(true, &throttle, start + Duration::from_secs(60)),
+            "again after a minute"
+        );
+        assert!(!warn_about_0_2(
+            true,
+            &throttle,
+            start + Duration::from_secs(61)
+        ));
     }
 }
