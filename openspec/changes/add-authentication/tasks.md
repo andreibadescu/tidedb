@@ -12,7 +12,7 @@
 
 ## 3. Chart and end-to-end test
 
-- [ ] 3.1 Add `auth.*` to the chart (generated or existing Secret, env, volume, `helm test`, ServiceMonitor, NOTES) with render checks in `scripts/check-chart.sh`
+- [x] 3.1 Add `auth.*` to the chart (generated or existing Secret, env, volume, `helm test`, ServiceMonitor, NOTES) with render checks in `scripts/check-chart.sh`
 - [ ] 3.2 Add `--auth` to `scripts/k8s-e2e.sh` (metrics through `tidedb metrics`), replace the `k8s-tls` mode of `scripts/vm-check` with `k8s-secure` and the CI matrix entry with `--tls --auth`; verify with `scripts/vm-check all`
 
 ## 4. Documentation

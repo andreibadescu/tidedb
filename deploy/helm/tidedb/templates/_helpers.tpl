@@ -47,6 +47,16 @@ app.kubernetes.io/component: database
 /etc/tidedb/tls
 {{- end }}
 
+{{/* The Secret with the token file (tokens) and the admin-token and monitor-token. */}}
+{{- define "tidedb.authSecret" -}}
+{{- default (printf "%s-auth" (include "tidedb.fullname" .)) .Values.auth.existingSecret }}
+{{- end }}
+
+{{/* Where the token Secret is mounted in TideDB containers. */}}
+{{- define "tidedb.authDir" -}}
+/etc/tidedb/auth
+{{- end }}
+
 {{/* Client API scheme, for the CLI and probes. */}}
 {{- define "tidedb.scheme" -}}
 {{- if .Values.tls.enabled }}https{{ else }}http{{ end }}

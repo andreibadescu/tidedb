@@ -17,6 +17,10 @@ Use it from your machine:
   kubectl -n {{ .Release.Namespace }} get secret {{ include "tidedb.tlsSecret" . }} -o jsonpath='{.data.ca\.crt}' | base64 -d > tidedb-ca.crt
   export TIDEDB_NODE=https://localhost:7070 TIDEDB_CA_CERT=tidedb-ca.crt
 {{- end }}
+{{- if .Values.auth.enabled }}
+  kubectl -n {{ .Release.Namespace }} get secret {{ include "tidedb.authSecret" . }} -o jsonpath='{.data.admin-token}' | base64 -d > tidedb-admin.token
+  chmod 600 tidedb-admin.token && export TIDEDB_TOKEN_FILE=$PWD/tidedb-admin.token
+{{- end }}
   tidedb put hello world && tidedb get hello
 
 Scale out:  helm upgrade {{ .Release.Name }} <chart> --reuse-values --set replicaCount=N

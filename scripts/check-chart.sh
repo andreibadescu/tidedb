@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Renders the Helm chart and checks the output: plain with every optional feature, TLS with a
-# generated Secret, and TLS with an existing Secret. `helm lint` checks syntax; this checks
-# that the settings reach the manifests.
+# Renders the Helm chart and checks the output: plain with every optional feature, TLS and
+# authentication each with a generated and with an existing Secret, and both together. `helm
+# lint` checks syntax; this checks that the settings reach the manifests.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 chart=deploy/helm/tidedb
@@ -18,8 +18,9 @@ for s in "runAsNonRoot: true" "readOnlyRootFilesystem: true" "allowPrivilegeEsca
          "kind: PodDisruptionBudget" "scheme: HTTP" "TIDEDB_NODE=http://tidedb:7070"; do
   has "$plain" "$s" "every feature"
 done
-for s in "TIDEDB_TLS" "scheme: HTTPS" "scheme: https" "kind: Secret" "/etc/tidedb/tls"; do
-  lacks "$plain" "$s" "without TLS"
+for s in "TIDEDB_TLS" "scheme: HTTPS" "scheme: https" "kind: Secret" "/etc/tidedb/tls" \
+         "TIDEDB_AUTH_TOKENS" "TIDEDB_TOKEN_FILE" "/etc/tidedb/auth" "authorization:"; do
+  lacks "$plain" "$s" "without TLS and authentication"
 done
 echo "ok: every optional feature, plain HTTP"
 
@@ -50,3 +51,49 @@ lacks "$existing" "kind: Secret" "existing Secret"
 [[ $(count "$existing" "secretName: my-tls") == 2 ]] || fail "existing Secret: expected the pods and the test pod to mount my-tls"
 has "$existing" "name: my-tls" "existing Secret (ServiceMonitor)"
 echo "ok: TLS with an existing Secret"
+
+# The value of KEY in the data of a rendered Secret, decoded.
+secret_value() { awk -v k="  $2:" 'index($0, k) == 1 { print $2 }' <<<"$1" | base64 -d; }
+secret=$(render --set auth.enabled=true --show-only templates/auth-secret.yaml)
+for s in "kind: Secret" "name: tidedb-auth" "helm.sh/resource-policy: keep" "tokens: " "admin-token: " "monitor-token: "; do
+  has "$secret" "$s" "generated token Secret"
+done
+tokens=$(secret_value "$secret" tokens)
+for role in admin monitor; do
+  token=$(secret_value "$secret" "$role-token")
+  [[ $token =~ ^tdb_[A-Za-z0-9]{48}$ ]] || fail "generated $role token has an unexpected form"
+  hash=$(printf %s "$token" | sha256sum | cut -d' ' -f1)
+  grep -qx "$role $role sha256:$hash" <<<"$tokens" || fail "the token file does not list the $role token's hash"
+done
+[[ $(secret_value "$secret" admin-token) != $(secret_value "$secret" monitor-token) ]] || fail "admin and monitor tokens are equal"
+sts=$(render --set auth.enabled=true --show-only templates/statefulset.yaml)
+for s in "value: /etc/tidedb/auth/tokens" "value: /etc/tidedb/auth/admin-token" "secretName: tidedb-auth" \
+         "mountPath: /etc/tidedb/auth"; do
+  has "$sts" "$s" "statefulset with authentication"
+done
+grep -A1 -- "- name: TIDEDB_AUTH_TOKENS$" <<<"$sts" | grep -qF "value: /etc/tidedb/auth/tokens" || fail "statefulset: TIDEDB_AUTH_TOKENS"
+lacks "$sts" "subPath:" "statefulset with authentication (the Secret must be a directory to be refreshed)"
+monitor=$(render --set auth.enabled=true --set serviceMonitor.enabled=true --show-only templates/monitoring.yaml)
+for s in "type: Bearer" "name: tidedb-auth" "key: monitor-token"; do
+  has "$monitor" "$s" "ServiceMonitor with authentication"
+done
+test=$(render --set auth.enabled=true --show-only templates/tests/test-roundtrip.yaml)
+for s in "value: /etc/tidedb/auth/admin-token" "secretName: tidedb-auth" "key: admin-token"; do
+  has "$test" "$s" "helm test pod with authentication"
+done
+lacks "$test" "key: tokens" "helm test pod with authentication"
+echo "ok: authentication with a generated Secret, ServiceMonitor and helm test"
+
+existing=$(render --set auth.enabled=true --set auth.existingSecret=my-tokens --set serviceMonitor.enabled=true)
+lacks "$existing" "kind: Secret" "existing token Secret"
+[[ $(count "$existing" "secretName: my-tokens") == 2 ]] || fail "existing token Secret: expected the pods and the test pod to mount my-tokens"
+has "$existing" "name: my-tokens" "existing token Secret (ServiceMonitor)"
+echo "ok: authentication with an existing Secret"
+
+both=$(render --set tls.enabled=true --set auth.enabled=true --set serviceMonitor.enabled=true)
+for s in "kind: Secret" "name: tidedb-tls" "name: tidedb-auth" "type: Bearer" "scheme: https"; do
+  has "$both" "$s" "TLS and authentication"
+done
+[[ $(count "$both" "secretName: tidedb-tls") == 2 && $(count "$both" "secretName: tidedb-auth") == 2 ]] ||
+  fail "TLS and authentication: expected the pods and the test pod to mount both Secrets"
+echo "ok: TLS and authentication together"

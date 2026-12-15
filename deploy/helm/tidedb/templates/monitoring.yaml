@@ -26,6 +26,13 @@ spec:
         # Pods are scraped by IP; check the certificate against the client Service name.
         serverName: {{ include "tidedb.fullname" . }}.{{ .Release.Namespace }}.svc
       {{- end }}
+      {{- if .Values.auth.enabled }}
+      authorization:
+        type: Bearer
+        credentials:
+          name: {{ include "tidedb.authSecret" . }}
+          key: monitor-token
+      {{- end }}
   targetLabels: []
 ---
 {{- end }}

@@ -17,14 +17,27 @@ spec:
       imagePullPolicy: {{ .Values.image.pullPolicy }}
       securityContext:
         {{- toYaml .Values.securityContext | nindent 8 }}
-      {{- if .Values.tls.enabled }}
+      {{- if or .Values.tls.enabled .Values.auth.enabled }}
       env:
+        {{- if .Values.tls.enabled }}
         - name: TIDEDB_CA_CERT
           value: {{ include "tidedb.tlsDir" . }}/ca.crt
+        {{- end }}
+        {{- if .Values.auth.enabled }}
+        - name: TIDEDB_TOKEN_FILE
+          value: {{ include "tidedb.authDir" . }}/admin-token
+        {{- end }}
       volumeMounts:
+        {{- if .Values.tls.enabled }}
         - name: tls
           mountPath: {{ include "tidedb.tlsDir" . }}
           readOnly: true
+        {{- end }}
+        {{- if .Values.auth.enabled }}
+        - name: auth
+          mountPath: {{ include "tidedb.authDir" . }}
+          readOnly: true
+        {{- end }}
       {{- end }}
       command: ["/bin/sh", "-ec"]
       args:
@@ -35,8 +48,9 @@ spec:
           test "$(tidedb get helm-test --consistency all)" = "written by helm test"
           tidedb delete helm-test --consistency all
           tidedb cluster status
-  {{- if .Values.tls.enabled }}
+  {{- if or .Values.tls.enabled .Values.auth.enabled }}
   volumes:
+    {{- if .Values.tls.enabled }}
     # Only the CA certificate: the test pod is a client, not a node.
     - name: tls
       secret:
@@ -44,4 +58,15 @@ spec:
         items:
           - key: ca.crt
             path: ca.crt
+    {{- end }}
+    {{- if .Values.auth.enabled }}
+    # Only the admin token, not the token file.
+    - name: auth
+      secret:
+        secretName: {{ include "tidedb.authSecret" . }}
+        defaultMode: 0440
+        items:
+          - key: admin-token
+            path: admin-token
+    {{- end }}
   {{- end }}

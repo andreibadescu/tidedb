@@ -1,6 +1,7 @@
 {{- $fullname := include "tidedb.fullname" . -}}
 {{- $peer := include "tidedb.peerService" . -}}
 {{- $tlsDir := include "tidedb.tlsDir" . -}}
+{{- $authDir := include "tidedb.authDir" . -}}
 {{- $scheme := include "tidedb.scheme" . | upper -}}
 {{- $domain := printf "%s.$(POD_NAMESPACE).svc.%s" $peer .Values.clusterDomain -}}
 apiVersion: apps/v1
@@ -121,6 +122,14 @@ spec:
             - name: TIDEDB_CA_CERT
               value: {{ $tlsDir }}/ca.crt
             {{- end }}
+            {{- if .Values.auth.enabled }}
+            # Clients need a token. The CLI in the pod (`kubectl exec ... tidedb ...`) uses the
+            # admin token.
+            - name: TIDEDB_AUTH_TOKENS
+              value: {{ $authDir }}/tokens
+            - name: TIDEDB_TOKEN_FILE
+              value: {{ $authDir }}/admin-token
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -163,6 +172,12 @@ spec:
               mountPath: {{ $tlsDir }}
               readOnly: true
             {{- end }}
+            {{- if .Values.auth.enabled }}
+            # Mounted as a whole directory (no subPath), so the kubelet refreshes it when the Secret changes.
+            - name: auth
+              mountPath: {{ $authDir }}
+              readOnly: true
+            {{- end }}
       {{- if eq .Values.antiAffinity "soft" }}
       affinity:
         podAntiAffinity:
@@ -193,7 +208,7 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- if or (not .Values.persistence.enabled) .Values.tls.enabled }}
+      {{- if or (not .Values.persistence.enabled) .Values.tls.enabled .Values.auth.enabled }}
       volumes:
         {{- if not .Values.persistence.enabled }}
         - name: data
@@ -204,6 +219,12 @@ spec:
         - name: tls
           secret:
             secretName: {{ include "tidedb.tlsSecret" . }}
+            defaultMode: 0440
+        {{- end }}
+        {{- if .Values.auth.enabled }}
+        - name: auth
+          secret:
+            secretName: {{ include "tidedb.authSecret" . }}
             defaultMode: 0440
         {{- end }}
       {{- end }}

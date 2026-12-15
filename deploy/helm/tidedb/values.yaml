@@ -112,8 +112,22 @@ tls:
   # Validity of the generated CA and certificate.
   generatedDays: 3650
 
+# Authentication: every client request except the health probes needs a token from the token
+# file (TIDEDB_AUTH_TOKENS). The CLI inside the pods, scripts/k8s-scale-down.sh and the helm test
+# pod use the admin token, the ServiceMonitor the monitor token. Use it together with TLS, or
+# the tokens travel in plain text.
+auth:
+  enabled: false
+  # Name of a Secret with the keys `tokens` (the token file, see docs/operations.md),
+  # `admin-token` and, for the ServiceMonitor, `monitor-token`.
+  # Empty: the chart generates an admin and a monitor token once and keeps them across
+  # upgrades. Add or revoke tokens by editing the `tokens` key of the Secret: the nodes pick the
+  # change up without a restart, once the kubelet refreshes the volume (about a minute or two).
+  existingSecret: ""
+
 metrics:
-  # prometheus.io/* annotations for annotation-based scraping.
+  # prometheus.io/* annotations for annotation-based scraping. With auth.enabled the scraper
+  # must send a monitor token itself (authorization in its scrape config).
   podAnnotations: true
 
 # Prometheus Operator resources.
