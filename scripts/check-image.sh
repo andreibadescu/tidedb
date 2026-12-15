@@ -7,11 +7,15 @@
 # 2. runs as UID 10001 with a read-only root filesystem and becomes healthy
 # 3. `docker stop` exits 0, and data survives into a new container on the same volume
 # 4. is smaller than 150 MB unpacked
+# 5. becomes healthy with TLS on the client API (certificates from `tidedb certs` in the image)
 set -euo pipefail
 IMAGE=${1:-tidedb:local}
 NAME=tidedb-check-$$
 VOL=tidedb-check-$$
-cleanup() { docker rm -f "$NAME" "$NAME-2" >/dev/null 2>&1 || true; docker volume rm -f "$VOL" >/dev/null 2>&1 || true; }
+cleanup() {
+  docker rm -f "$NAME" "$NAME-2" "$NAME-tls" >/dev/null 2>&1 || true
+  docker volume rm -f "$VOL" "$VOL-tls" >/dev/null 2>&1 || true
+}
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 cli() { docker run --rm --network "container:$1" --entrypoint tidedb "$IMAGE" --node 127.0.0.1:7070 "${@:2}"; }
@@ -49,4 +53,23 @@ echo "==> 4. size"
 mb=$(docker run --rm --user 0 --entrypoint sh "$IMAGE" -c 'du -sxm / 2>/dev/null | cut -f1')
 (( mb < 150 )) || fail "image is $mb MB unpacked"
 echo "    ok: $mb MB unpacked"
+
+echo "==> 5. healthy with TLS on the client API"
+# A new volume mounted at /var/lib/tidedb is owned by the image's user, so `tidedb certs` can
+# write there; the server then reads the files from /etc/tidedb/tls.
+certs() { docker run --rm -v "$VOL-tls:/var/lib/tidedb" --entrypoint tidedb "$IMAGE" certs "$@" >/dev/null; }
+certs ca --out /var/lib/tidedb
+certs node --ca /var/lib/tidedb --out /var/lib/tidedb --name node --host "$NAME-tls"
+docker run -d --name "$NAME-tls" --read-only --cap-drop ALL --security-opt no-new-privileges \
+  -e TIDEDB_ADVERTISE="$NAME-tls:7071" -e TIDEDB_TLS=client \
+  -e TIDEDB_TLS_CERT=/etc/tidedb/tls/node.crt -e TIDEDB_TLS_KEY=/etc/tidedb/tls/node.key \
+  -e TIDEDB_NODE=https://localhost:7070 -e TIDEDB_CA_CERT=/etc/tidedb/tls/ca.crt \
+  -v "$VOL-tls:/etc/tidedb/tls:ro" --tmpfs /var/lib/tidedb:uid=10001,gid=10001 "$IMAGE" >/dev/null
+for _ in $(seq 1 60); do
+  [[ $(docker inspect -f '{{.State.Health.Status}}' "$NAME-tls") == healthy ]] && break
+  sleep 1
+done
+[[ $(docker inspect -f '{{.State.Health.Status}}' "$NAME-tls") == healthy ]] || fail "TLS container did not become healthy"
+docker exec "$NAME-tls" tidedb --node 127.0.0.1:7070 health >/dev/null 2>&1 && fail "plain HTTP was answered on the TLS port"
+echo "    ok: healthy over HTTPS, plain HTTP refused"
 echo "all image checks passed"

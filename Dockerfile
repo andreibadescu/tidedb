@@ -76,15 +76,18 @@ RUN groupadd --system --gid 10001 tidedb \
 COPY --from=build /out/ /usr/local/bin/
 # Listen on all interfaces inside the container. TIDEDB_ADVERTISE has no default on purpose:
 # the node refuses to start without it rather than advertise an address peers cannot reach.
+# TIDEDB_NODE is the address the CLI (and the health check) talks to; with TLS on the client API
+# set it to https://localhost:7070 and TIDEDB_CA_CERT to the CA certificate.
 ENV TIDEDB_DATA_DIR=/var/lib/tidedb \
     TIDEDB_LISTEN=0.0.0.0:7070 \
     TIDEDB_PEER_LISTEN=0.0.0.0:7071 \
-    TIDEDB_LOG_FORMAT=json
+    TIDEDB_LOG_FORMAT=json \
+    TIDEDB_NODE=127.0.0.1:7070
 USER 10001:10001
 WORKDIR /var/lib/tidedb
 VOLUME ["/var/lib/tidedb"]
 EXPOSE 7070 7071
 HEALTHCHECK --interval=5s --timeout=3s --start-period=30s --retries=3 \
-    CMD ["tidedb", "--node", "127.0.0.1:7070", "--timeout-ms", "2000", "health"]
+    CMD ["tidedb", "--timeout-ms", "2000", "health"]
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["tidedb-server"]

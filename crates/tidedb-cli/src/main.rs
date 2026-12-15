@@ -171,6 +171,17 @@ pub fn http_builder(
     Ok(builder.tls_certs_merge(certs))
 }
 
+/// Builds the client. Building fails for HTTPS when the system has no CA certificates (as in
+/// the container image) and no --ca-cert is given; say how to fix that.
+pub fn build_client(builder: reqwest::ClientBuilder) -> anyhow::Result<reqwest::Client> {
+    builder.build().map_err(|e| {
+        anyhow!(
+            "cannot set up the HTTP client: {}; for https:// nodes, give the CA certificate with --ca-cert",
+            root_cause(&e)
+        )
+    })
+}
+
 /// Percent-encodes a key for use as one URL path segment.
 pub fn encode_key(key: &str) -> String {
     key.bytes()
@@ -252,10 +263,11 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
         }
         other => other,
     };
-    let http = http_builder(std::slice::from_ref(&base), ca_cert)?
-        .timeout(timeout)
-        .connect_timeout(Duration::from_secs(3))
-        .build()?;
+    let http = build_client(
+        http_builder(std::slice::from_ref(&base), ca_cert)?
+            .timeout(timeout)
+            .connect_timeout(Duration::from_secs(3)),
+    )?;
     let api = Api {
         http,
         base: base.clone(),
