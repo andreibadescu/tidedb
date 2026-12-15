@@ -46,6 +46,7 @@ and exits with code 2 and a message naming the bad setting if one is invalid.
 | `--seeds` | `TIDEDB_SEEDS` | empty | Comma-separated peer addresses of seed nodes used to join the cluster. Empty, or only this node's own address: start a new cluster |
 | `--replication-factor` | `TIDEDB_REPLICATION_FACTOR` | `3` | Number of copies of every key (N). Must be the same on every node |
 | `--vnodes` | `TIDEDB_VNODES` | `128` | Positions on the hash ring per node (virtual nodes). Must be the same on every node |
+| `--zone` | `TIDEDB_ZONE` | none | Failure domain of this node (a rack or availability zone): the copies of a key go to different zones first. Fixed when the data directory is created. See [Zones](#zones) |
 | `--request-timeout-ms` | `TIDEDB_REQUEST_TIMEOUT_MS` | `2000` | Time a coordinator waits for replicas before failing a request |
 | `--gossip-interval-ms` | `TIDEDB_GOSSIP_INTERVAL_MS` | `1000` | Time between gossip rounds |
 | `--failure-timeout-ms` | `TIDEDB_FAILURE_TIMEOUT_MS` | `5000` | A peer with no new heartbeat for this long is marked down |
@@ -73,6 +74,59 @@ and exits with code 2 and a message naming the bad setting if one is invalid.
 
 `--replication-factor`, `--vnodes` and `--cluster-name` must be the same on every node. A
 node with different values is refused when it tries to join.
+
+## Zones
+
+A **zone** is anything that can fail as a whole: a rack (one power supply, one switch), a room or
+a cloud availability zone. Give each node the zone it runs in with `--zone` (`TIDEDB_ZONE`), for
+example `--zone eu-west-1a`: at most 64 ASCII letters, digits, `-`, `_` and `.`.
+
+The N copies of each key then go to N different zones when there are that many. With
+`--replication-factor 3` and three zones, every key has one copy in each zone, so losing a whole
+zone leaves two of the three copies: every key can still be read and written at `quorum`. With
+two zones, each key has copies in both (two in one, one in the other); losing the zone with two
+copies of a key loses `quorum` for that key. Nodes without a zone count as one zone, so a
+cluster without zones places keys exactly as before.
+
+Rules of thumb:
+
+- Run **at least N zones** (three for the default replication factor) for the zone-loss
+  guarantee.
+- Keep **the same number of nodes in each zone**. Copies follow zones, not nodes: with zones of
+  1, 1 and 2 nodes, the single nodes hold a copy of every key and the other two half each.
+- Check the placement in `tidedb cluster status`: the `ZONE` column shows each member's zone
+  (`-` without one), and `GET /v1/cluster` gives it as `zone`.
+
+A node's zone is stored in its data directory (`node.json`) on first start and cannot change: a
+start with another zone fails with both names. Moving a node to another zone would change the
+copies of many keys at once, with no data streamed to them. To move a node, decommission it and
+add it again with an empty data directory and the new zone.
+
+**Upgrade first.** Nodes of version 0.2 and earlier do not know zones and would place keys without
+them. Upgrade every node (a rolling restart is fine: newer nodes and 0.2 nodes understand each
+other's messages) before you start any node with a zone.
+
+**On Kubernetes.** Set `TIDEDB_ZONE` to the zone of the node a pod runs on. The Helm chart does
+not do this yet (its pods do not know their node's zone); spread the pods across zones with
+`topologySpreadConstraints` and set the variable per pod only if each pod stays in one zone, for
+example with one StatefulSet per zone.
+
+### Runbook: add zones to a running cluster
+
+Existing nodes keep the zone they were created with (none), so a cluster moves to zones one
+node at a time, using the ordinary join and decommission:
+
+1. Upgrade every node to a version with zones.
+2. Add a node with `--zone` (see [Runbook: add a node](#runbook-add-a-node)) and wait until it
+   is ready. It streams the copies it now holds first; the first node of a new zone holds a copy
+   of every key while it is the zone's only node, so give it room.
+3. Decommission one old node (see
+   [Runbook: decommission a node](#runbook-decommission-a-node-planned-removal)).
+4. Repeat until every node has a zone and the zones have the same number of nodes, then run
+   cleanup on each node.
+
+Each step moves at most one copy of any key, the same as any join or leave, so `quorum` reads
+and writes keep working throughout.
 
 ## TLS
 
@@ -454,7 +508,7 @@ jq -r '.value | @base64d' export.jsonl | head -3    # values that are text
 | Option | Meaning |
 |---|---|
 | `scan --keys-only` | print only the keys, one per line (a key that is not UTF-8 as `base64:` and its base64) |
-| `scan --limit N` | records per page, 1 to 10,000 (default 1,000); a page also stops at about 4 MiB |
+| `scan --limit N` | records per page, 1 to 10,000 (default 1,000); a page also stops at about 4 MiB (a single larger record comes alone in its page) |
 | `scan --cursor C` | start from a cursor instead of the beginning of the ring |
 | `scan --consistency CL` | `one`, `quorum` (default) or `all`, per page, as for reads |
 

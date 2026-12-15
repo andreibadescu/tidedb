@@ -5,6 +5,10 @@
 //! on every heartbeat and state change, so newer information always replaces older rumours.
 //! Whether a peer is *down* is decided locally (no fresh heartbeat for `failure_timeout`) and
 //! never gossiped, so one confused node cannot convince the others that a peer died.
+//!
+//! A member's zone never changes (its identity pins it), so once known it is kept: a newer
+//! state that arrives without a zone (relayed by a 0.2 node, which does not know zones) keeps
+//! it, and any state with a zone fills in a missing one.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
@@ -50,6 +54,10 @@ pub struct MemberState {
     pub tokens: Vec<u64>,
     /// Wall-clock time the member was marked left (0 otherwise).
     pub left_at_ms: u64,
+    /// The member's zone (empty: none or not known yet). Not part of the 0.2 layout: messages
+    /// carry it after their other fields (see `protocol::Trailing`).
+    #[serde(skip)]
+    pub zone: String,
 }
 
 impl MemberState {
@@ -97,7 +105,7 @@ impl MemberView {
 }
 
 struct Rings {
-    signature: Vec<(Uuid, Status)>,
+    signature: Vec<(Uuid, Status, String)>,
     /// Members that own data now (`up`, `leaving`; including down ones).
     current: Arc<Ring>,
     /// Members that will own data once joins and leaves finish (`up`, `joining`).
@@ -187,7 +195,7 @@ impl Membership {
         let mut out = MergeOutcome::default();
         let mut members = self.members.lock().unwrap();
         let now = Instant::now();
-        for state in incoming {
+        for mut state in incoming {
             if state.id == self.me {
                 let me = &members[&self.me].state;
                 if state.status == Status::Left && state.newer_than(me) && me.status != Status::Left
@@ -200,6 +208,9 @@ impl Membership {
                 // A member that left stays gone, even if old gossip or a restarted process says otherwise.
                 Some(e) if e.state.status == Status::Left && state.status != Status::Left => {}
                 Some(e) if state.newer_than(&e.state) => {
+                    if state.zone.is_empty() {
+                        state.zone = e.state.zone.clone();
+                    }
                     if e.state.peer_addr != state.peer_addr {
                         tracing::info!(peer = short(&state.id.to_string()), old = %e.state.peer_addr, new = %state.peer_addr, "peer address changed");
                     }
@@ -217,7 +228,11 @@ impl Membership {
                     e.last_change = now;
                     e.alive = true;
                 }
-                Some(_) => {}
+                Some(e) => {
+                    if e.state.zone.is_empty() && !state.zone.is_empty() {
+                        e.state.zone = state.zone;
+                    }
+                }
                 None => {
                     tracing::info!(
                         peer = short(&state.id.to_string()),
@@ -364,22 +379,22 @@ impl Membership {
 
     /// Rebuilds the rings if the set of data-owning members changed.
     fn rebuild(&self, members: &HashMap<Uuid, Entry>) -> Option<RingChange> {
-        let mut signature: Vec<(Uuid, Status)> = members
+        let mut signature: Vec<(Uuid, Status, String)> = members
             .values()
             .filter(|e| e.state.status != Status::Left)
-            .map(|e| (e.state.id, e.state.status))
+            .map(|e| (e.state.id, e.state.status, e.state.zone.clone()))
             .collect();
-        signature.sort_by_key(|(id, _)| *id);
+        signature.sort_by_key(|(id, _, _)| *id);
         let mut rings = self.rings.write().unwrap();
         if rings.signature == signature {
             return None;
         }
         let pick = |wanted: &[Status]| {
-            Arc::new(Ring::new(
+            Arc::new(Ring::with_zones(
                 members
                     .values()
                     .filter(|e| wanted.contains(&e.state.status))
-                    .map(|e| (e.state.id, e.state.tokens.clone())),
+                    .map(|e| (e.state.id, e.state.zone.clone(), e.state.tokens.clone())),
                 self.rf,
             ))
         };
@@ -407,6 +422,7 @@ mod tests {
             status,
             tokens: crate::ring::tokens_for(Uuid::from_u128(id), 8),
             left_at_ms: 0,
+            zone: String::new(),
         }
     }
 
@@ -450,6 +466,45 @@ mod tests {
             "127.0.0.1:9999",
             "stale generation ignored"
         );
+    }
+
+    #[test]
+    fn known_zones_are_kept_and_rebuild_the_ring() {
+        let m = membership();
+        let zoned = |id, version, zone: &str| MemberState {
+            zone: zone.into(),
+            ..state(id, 1, version, Status::Up)
+        };
+        // Node 2 first arrives without its zone (from a 0.2 relay), then with it at the same version.
+        let first = m.merge(vec![state(2, 1, 5, Status::Up)]);
+        assert!(first.ring_change.is_some());
+        assert_eq!(m.current_ring().zone_of(Uuid::from_u128(2)), "");
+        let learned = m.merge(vec![zoned(2, 5, "b")]);
+        assert!(
+            learned.ring_change.is_some(),
+            "learning a zone rebuilds the ring"
+        );
+        assert_eq!(m.current_ring().zone_of(Uuid::from_u128(2)), "b");
+        // A newer heartbeat without the zone keeps it, and does not rebuild the ring.
+        let newer = m.merge(vec![state(2, 1, 9, Status::Up)]);
+        assert!(newer.ring_change.is_none());
+        let seen = m.get(Uuid::from_u128(2)).unwrap().state;
+        assert_eq!((seen.version, seen.zone.as_str()), (9, "b"));
+        // A state change carries the zone along.
+        m.merge(vec![state(2, 1, 10, Status::Leaving)]);
+        assert_eq!(m.current_ring().zone_of(Uuid::from_u128(2)), "b");
+        // An older state never changes a known zone.
+        m.merge(vec![zoned(2, 3, "c")]);
+        assert_eq!(m.get(Uuid::from_u128(2)).unwrap().state.zone, "b");
+        // New members arrive with their zone, and the snapshot gossips it on.
+        m.merge(vec![zoned(3, 1, "c")]);
+        let snapshot = m.snapshot();
+        let three = snapshot
+            .iter()
+            .find(|s| s.id == Uuid::from_u128(3))
+            .unwrap();
+        assert_eq!(three.zone, "c");
+        assert_eq!(m.future_ring().zone_of(Uuid::from_u128(3)), "c");
     }
 
     #[test]

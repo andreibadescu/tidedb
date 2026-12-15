@@ -656,11 +656,12 @@ pub fn format_status(s: &ClusterStatus) -> String {
         "NODE ID",
         "ADDRESS",
         "PEER ADDRESS",
+        "ZONE",
         "STATUS",
         "OWNS",
         "GEN",
     ];
-    let rows: Vec<[String; 7]> = s
+    let rows: Vec<[String; 8]> = s
         .members
         .iter()
         .map(|m| {
@@ -673,13 +674,18 @@ pub fn format_status(s: &ClusterStatus) -> String {
                 m.node_id.chars().take(8).collect(),
                 m.address.clone(),
                 m.peer_address.clone(),
+                if m.zone.is_empty() {
+                    "-".into()
+                } else {
+                    m.zone.clone()
+                },
                 m.status.clone(),
                 format!("{:.1}%", m.ring_share),
                 m.generation.to_string(),
             ]
         })
         .collect();
-    let widths: Vec<usize> = (0..7)
+    let widths: Vec<usize> = (0..8)
         .map(|i| {
             rows.iter()
                 .map(|r| r[i].len())

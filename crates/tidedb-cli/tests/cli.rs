@@ -194,7 +194,7 @@ async fn cluster_status_shows_one_row_per_node() {
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert!(lines[0].contains("replication factor 3"), "{}", out.stdout);
     let header = lines.iter().position(|l| l.contains("NODE ID")).unwrap();
-    for col in ["NODE ID", "ADDRESS", "STATUS", "OWNS"] {
+    for col in ["NODE ID", "ADDRESS", "ZONE", "STATUS", "OWNS"] {
         assert!(lines[header].contains(col), "{}", lines[header]);
     }
     let rows: Vec<&&str> = lines[header + 1..]
@@ -203,6 +203,11 @@ async fn cluster_status_shows_one_row_per_node() {
         .collect();
     assert_eq!(rows.len(), 3, "{}", out.stdout);
     assert!(rows.iter().all(|r| r.contains(" up ")), "{}", out.stdout);
+    assert!(
+        rows.iter().all(|r| r.contains(" - ")),
+        "no zone: {}",
+        out.stdout
+    );
     assert_eq!(
         rows.iter().filter(|r| r.starts_with('*')).count(),
         1,
@@ -211,6 +216,44 @@ async fn cluster_status_shows_one_row_per_node() {
     let json = tidedb(&c.addr(1), &["cluster", "status", "--json"], None).await;
     let v: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
     assert_eq!(v["members"].as_array().unwrap().len(), 3);
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn cluster_status_shows_zones() {
+    let zones = ["eu-west-1a", "eu-west-1b", "eu-west-1c"];
+    let c = Cluster::start_with(3, |i, config| config.zone = zones[i].into()).await;
+    let out = tidedb(&c.addr(2), &["cluster", "status"], None).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    let header = lines.iter().position(|l| l.contains("NODE ID")).unwrap();
+    let zone_col = lines[header].find("ZONE").unwrap();
+    let status_col = lines[header].find("STATUS").unwrap();
+    let mut shown: Vec<&str> = lines[header + 1..]
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l[zone_col..status_col].trim())
+        .collect();
+    shown.sort_unstable();
+    assert_eq!(shown, zones, "{}", out.stdout);
+    for (i, zone) in zones.iter().enumerate() {
+        let id = c.nodes[i].node().unwrap().id.to_string();
+        let row = lines
+            .iter()
+            .find(|l| l.contains(&id[..8]))
+            .unwrap_or_else(|| panic!("no row for {id}: {}", out.stdout));
+        assert_eq!(row[zone_col..status_col].trim(), *zone, "{}", out.stdout);
+    }
+    let json = tidedb(&c.addr(0), &["cluster", "status", "--json"], None).await;
+    let v: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    let mut from_json: Vec<&str> = v["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["zone"].as_str().unwrap())
+        .collect();
+    from_json.sort_unstable();
+    assert_eq!(from_json, zones);
     c.shutdown().await;
 }
 

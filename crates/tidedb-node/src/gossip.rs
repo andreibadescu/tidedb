@@ -34,10 +34,8 @@ impl Node {
                 self.config.cluster_name, msg.cluster
             ));
         }
-        self.apply_gossip(msg.members);
-        Ok(GossipReply {
-            members: self.membership.snapshot(),
-        })
+        self.apply_gossip(msg.into_members());
+        Ok(GossipReply::new(self.membership.snapshot()))
     }
 
     /// Handles a join request (this node acts as a seed).
@@ -74,10 +72,8 @@ impl Node {
                 req.member.id
             ));
         }
-        self.apply_gossip(vec![req.member]);
-        JoinReply::Accepted {
-            members: self.membership.snapshot(),
-        }
+        self.apply_gossip(vec![req.member()]);
+        JoinReply::accepted(self.membership.snapshot())
     }
 
     fn apply_gossip(self: &Arc<Self>, members: Vec<MemberState>) {
@@ -131,10 +127,7 @@ impl Node {
         }
         targets.sort();
         targets.dedup();
-        let msg = GossipMsg {
-            cluster: self.config.cluster_name.clone(),
-            members: self.membership.snapshot(),
-        };
+        let msg = GossipMsg::new(self.config.cluster_name.clone(), self.membership.snapshot());
         let timeout = self.config.request_timeout().min(Duration::from_secs(1));
         let calls = targets.iter().map(|addr| {
             self.transport
@@ -142,7 +135,7 @@ impl Node {
         });
         for (addr, reply) in targets.iter().zip(futures::future::join_all(calls).await) {
             match reply {
-                Ok(reply) => self.apply_gossip(reply.members),
+                Ok(reply) => self.apply_gossip(reply.into_members()),
                 Err(e) => tracing::debug!(peer = %addr, error = %e, "gossip failed"),
             }
         }
@@ -170,12 +163,12 @@ impl Node {
             .clamp(Duration::from_millis(100), Duration::from_secs(1));
         let mut attempts = 0u64;
         let joined_via = loop {
-            let req = JoinRequest {
-                cluster: self.config.cluster_name.clone(),
-                replication_factor: self.config.replication_factor,
-                vnodes: self.config.vnodes,
-                member: self.membership.me(),
-            };
+            let req = JoinRequest::new(
+                self.config.cluster_name.clone(),
+                self.config.replication_factor,
+                self.config.vnodes,
+                self.membership.me(),
+            );
             let mut accepted = None;
             for seed in &seeds {
                 match self
@@ -183,8 +176,8 @@ impl Node {
                     .call::<_, JoinReply>(seed, JOIN, &req, self.config.request_timeout())
                     .await
                 {
-                    Ok(JoinReply::Accepted { members }) => {
-                        self.apply_gossip(members);
+                    Ok(reply @ JoinReply::Accepted { .. }) => {
+                        self.apply_gossip(reply.into_members());
                         accepted = Some(seed.clone());
                         break;
                     }

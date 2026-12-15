@@ -296,6 +296,7 @@ mod tests {
             node_id: id.into(),
             address: format!("{STS}-{ordinal}.{STS}-peer.ns.svc.cluster.local:7070"),
             peer_address: String::new(),
+            zone: String::new(),
             status: status.into(),
             generation: 1,
             positions: 128,

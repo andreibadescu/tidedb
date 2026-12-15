@@ -234,10 +234,7 @@ async fn peer_api_round_trip_and_errors() {
         .call(
             &addr,
             GOSSIP,
-            &GossipMsg {
-                cluster: "tidedb".into(),
-                members: vec![],
-            },
+            &GossipMsg::new("tidedb".into(), vec![]),
             timeout,
         )
         .await
@@ -248,10 +245,7 @@ async fn peer_api_round_trip_and_errors() {
         .call::<_, GossipReply>(
             &addr,
             GOSSIP,
-            &GossipMsg {
-                cluster: "other".into(),
-                members: vec![],
-            },
+            &GossipMsg::new("other".into(), vec![]),
             timeout,
         )
         .await;
@@ -264,10 +258,7 @@ async fn peer_api_round_trip_and_errors() {
         .call::<_, GossipReply>(
             &addr,
             GOSSIP,
-            &GossipMsg {
-                cluster: "tidedb".into(),
-                members: vec![],
-            },
+            &GossipMsg::new("tidedb".into(), vec![]),
             timeout,
         )
         .await;

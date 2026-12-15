@@ -3,6 +3,9 @@
 //! The node ID is created on first start and reused after every restart, so a node keeps its
 //! ring positions. The generation goes up by one on each start, which lets gossip tell a
 //! restarted node's fresh state apart from stale rumours about its previous run.
+//!
+//! The node's zone is stored too and never changes: a node that moved to another zone would
+//! change the replica lists of many keys at once, with no data streamed to their new replicas.
 
 use std::path::{Path, PathBuf};
 
@@ -25,6 +28,9 @@ pub struct Identity {
     /// True once the node has been decommissioned. It then never rejoins.
     #[serde(default)]
     pub decommissioned: bool,
+    /// The zone given on first start (empty: none). Data directories from before zones have none.
+    #[serde(default)]
+    pub zone: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -33,6 +39,14 @@ pub enum IdentityError {
         "data directory {dir} belongs to cluster '{stored}', but this node is configured for cluster '{configured}'"
     )]
     WrongCluster {
+        dir: PathBuf,
+        stored: String,
+        configured: String,
+    },
+    #[error(
+        "data directory {dir} was created in {stored}, but this node is configured for {configured}; to move a node to another zone, decommission it and add it again with an empty data directory"
+    )]
+    WrongZone {
         dir: PathBuf,
         stored: String,
         configured: String,
@@ -62,6 +76,7 @@ impl Identity {
     pub fn load_or_create(
         dir: &Path,
         cluster_name: &str,
+        zone: &str,
         now_ms: u64,
     ) -> Result<Loaded, IdentityError> {
         let path = dir.join(FILE);
@@ -84,6 +99,20 @@ impl Identity {
                         configured: cluster_name.to_string(),
                     });
                 }
+                if id.zone != zone {
+                    let name = |z: &str| {
+                        if z.is_empty() {
+                            "no zone".to_string()
+                        } else {
+                            format!("zone '{z}'")
+                        }
+                    };
+                    return Err(IdentityError::WrongZone {
+                        dir: dir.to_path_buf(),
+                        stored: name(&id.zone),
+                        configured: name(zone),
+                    });
+                }
                 let previous = id.last_seen_ms;
                 id.generation += 1;
                 id.last_seen_ms = now_ms;
@@ -101,6 +130,7 @@ impl Identity {
                     last_seen_ms: now_ms,
                     bootstrapped: false,
                     decommissioned: false,
+                    zone: zone.to_string(),
                 },
                 previous_last_seen_ms: None,
             },
@@ -134,10 +164,10 @@ mod tests {
     #[test]
     fn restart_keeps_identity_and_bumps_generation() {
         let dir = tempfile::tempdir().unwrap();
-        let first = Identity::load_or_create(dir.path(), "prod", 1_000).unwrap();
+        let first = Identity::load_or_create(dir.path(), "prod", "", 1_000).unwrap();
         assert_eq!(first.previous_last_seen_ms, None);
         assert_eq!(first.identity.generation, 1);
-        let second = Identity::load_or_create(dir.path(), "prod", 2_000).unwrap();
+        let second = Identity::load_or_create(dir.path(), "prod", "", 2_000).unwrap();
         assert_eq!(second.identity.node_id, first.identity.node_id);
         assert_eq!(second.identity.generation, 2);
         assert_eq!(second.previous_last_seen_ms, Some(1_000));
@@ -146,11 +176,49 @@ mod tests {
     #[test]
     fn wrong_cluster_names_both() {
         let dir = tempfile::tempdir().unwrap();
-        Identity::load_or_create(dir.path(), "prod", 1).unwrap();
-        let err = Identity::load_or_create(dir.path(), "staging", 2)
+        Identity::load_or_create(dir.path(), "prod", "", 1).unwrap();
+        let err = Identity::load_or_create(dir.path(), "staging", "", 2)
             .err()
             .unwrap()
             .to_string();
         assert!(err.contains("'prod'") && err.contains("'staging'"), "{err}");
+    }
+
+    #[test]
+    fn zone_is_pinned_at_first_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Identity::load_or_create(dir.path(), "prod", "a", 1).unwrap();
+        assert_eq!(first.identity.zone, "a");
+        let again = Identity::load_or_create(dir.path(), "prod", "a", 2).unwrap();
+        assert_eq!(again.identity.zone, "a");
+        let err = Identity::load_or_create(dir.path(), "prod", "b", 3)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            err.contains("zone 'a'") && err.contains("zone 'b'"),
+            "{err}"
+        );
+        assert!(err.contains("decommission"), "{err}");
+        let err = Identity::load_or_create(dir.path(), "prod", "", 4)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("zone 'a'") && err.contains("no zone"), "{err}");
+    }
+
+    #[test]
+    fn identity_from_before_zones_has_no_zone() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = r#"{"format_version":1,"node_id":"6f1c2a52-3b5e-4c8e-9d0a-1b2c3d4e5f60","cluster_name":"prod","generation":4,"last_seen_ms":10,"bootstrapped":true}"#;
+        std::fs::write(dir.path().join(FILE), old).unwrap();
+        let err = Identity::load_or_create(dir.path(), "prod", "b", 20)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("no zone") && err.contains("zone 'b'"), "{err}");
+        let loaded = Identity::load_or_create(dir.path(), "prod", "", 30).unwrap();
+        assert_eq!(loaded.identity.zone, "");
+        assert_eq!(loaded.identity.generation, 5);
     }
 }

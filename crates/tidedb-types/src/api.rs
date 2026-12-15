@@ -46,6 +46,9 @@ pub struct MemberStatus {
     /// Client API address.
     pub address: String,
     pub peer_address: String,
+    /// The member's zone (rack or availability zone); empty without one or from a 0.2 node.
+    #[serde(default)]
+    pub zone: String,
     /// `joining`, `up`, `down`, `leaving` or `left`, as seen by the answering node.
     pub status: String,
     pub generation: u64,

@@ -35,10 +35,7 @@ impl Node {
     /// Pushes this node's view to every live peer right away (instead of waiting for gossip
     /// to spread it), so they all know about a state change before data moves.
     pub(crate) async fn announce(self: &Arc<Self>) {
-        let msg = GossipMsg {
-            cluster: self.config.cluster_name.clone(),
-            members: self.membership.snapshot(),
-        };
+        let msg = GossipMsg::new(self.config.cluster_name.clone(), self.membership.snapshot());
         let timeout = self.config.request_timeout();
         let peers = self.membership.live_peers();
         let calls = peers.iter().map(|p| {

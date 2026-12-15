@@ -43,10 +43,7 @@ fn peer_transport(ca: &TestCa, name: &str) -> Transport {
 }
 
 async fn gossip(t: &Transport, addr: &str) -> Result<GossipReply, PeerError> {
-    let msg = GossipMsg {
-        cluster: "tidedb".into(),
-        members: vec![],
-    };
+    let msg = GossipMsg::new("tidedb".into(), vec![]);
     t.call(addr, GOSSIP, &msg, Duration::from_secs(2)).await
 }
 

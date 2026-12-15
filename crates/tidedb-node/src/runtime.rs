@@ -96,8 +96,12 @@ pub fn prepare(config: Config) -> anyhow::Result<Prepared> {
         .as_deref()
         .map(TokenFile::load)
         .transpose()?;
-    let loaded =
-        Identity::load_or_create(&config.data_dir, &config.cluster_name, SystemClock.now_ms())?;
+    let loaded = Identity::load_or_create(
+        &config.data_dir,
+        &config.cluster_name,
+        &config.zone,
+        SystemClock.now_ms(),
+    )?;
     Ok(Prepared {
         config,
         identity: loaded.identity,

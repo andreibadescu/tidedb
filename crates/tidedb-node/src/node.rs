@@ -83,6 +83,7 @@ impl Node {
             },
             tokens: tokens_for(id.node_id, parts.config.vnodes),
             left_at_ms: 0,
+            zone: id.zone.clone(),
         };
         let membership = Membership::new(
             me,
@@ -218,6 +219,7 @@ impl Node {
                     node_id: m.state.id.to_string(),
                     address: m.state.client_addr.clone(),
                     peer_address: m.state.peer_addr.clone(),
+                    zone: m.state.zone.clone(),
                     status: m.status_str().into(),
                     generation: m.state.generation,
                     positions: m.state.tokens.len(),

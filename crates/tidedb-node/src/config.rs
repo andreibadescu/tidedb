@@ -84,6 +84,16 @@ pub struct Config {
     #[arg(long, env = "TIDEDB_CLUSTER_NAME", default_value = "tidedb")]
     pub cluster_name: String,
 
+    /// Failure domain of this node (a rack or availability zone): the copies of a key go to
+    /// different zones first. Empty: no zone. Fixed when the data directory is created.
+    #[arg(
+        long,
+        env = "TIDEDB_ZONE",
+        default_value = "",
+        hide_default_value = true
+    )]
+    pub zone: String,
+
     /// Comma-separated peer addresses of seed nodes used to join the cluster. Empty, or only
     /// this node's own address: start a new cluster.
     #[arg(long, env = "TIDEDB_SEEDS", value_delimiter = ',')]
@@ -238,6 +248,18 @@ impl Config {
         if self.cluster_name.is_empty() {
             return bad("cluster-name", &"", "must not be empty");
         }
+        if self.zone.len() > 64
+            || !self
+                .zone
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        {
+            return bad(
+                "zone",
+                &self.zone,
+                "expected at most 64 ASCII letters, digits, '-', '_' and '.'",
+            );
+        }
         if self.replication_factor == 0 {
             return bad(
                 "replication-factor",
@@ -384,6 +406,16 @@ mod tests {
         .validate()
         .unwrap_err();
         assert!(err.contains("failure-timeout-ms"), "{err}");
+        let long = "z".repeat(65);
+        for zone in [long.as_str(), "eu west", "rack/1", "zoné"] {
+            let err = parse(&["--zone", zone]).validate().unwrap_err();
+            assert!(err.contains("--zone"), "{err}");
+        }
+        for zone in ["", "eu-west-1a", "rack_7.row-2", &"z".repeat(64)] {
+            let c = parse(&["--zone", zone]);
+            assert_eq!(c.validate(), Ok(()), "{zone}");
+            assert_eq!(c.zone, zone);
+        }
     }
 
     #[test]
