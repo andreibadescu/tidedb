@@ -86,6 +86,15 @@ pub struct EngineStats {
     pub tombstones_purged: u64,
 }
 
+/// One page of a token interval, from [`Engine::scan_page`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScanPage {
+    /// The newest version of each key, tombstones included, in `(token, key)` order.
+    pub records: Vec<Record>,
+    /// Whether the interval holds records after the last one.
+    pub more: bool,
+}
+
 /// A file of a snapshot: its path relative to the snapshot directory and its size.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SnapshotFile {
@@ -420,6 +429,77 @@ impl Engine {
             out.extend(merged.into_values());
         }
         Ok(out)
+    }
+
+    /// One page of the token interval `[lo, hi]` (inclusive, not wrapping): the newest version
+    /// of each key (tombstones included) that comes after the position `(lo, after)`, in
+    /// `(token, key)` order. Without `after` the page starts at the first key of token `lo`.
+    ///
+    /// The page ends after `limit` records (at least 1) or once its keys and values hold
+    /// `max_bytes`; `more` tells whether records follow in the interval. Unlike
+    /// [`Engine::scan_range`] this never loads the rest of the interval: it merges the
+    /// memtables (copying at most `limit` records or `max_bytes` from each) with every SSTable
+    /// read block by block from the block that holds the start position. A memtable copy cut
+    /// short only covers the interval up to its last record, so the page stops there too.
+    pub fn scan_page(
+        &self,
+        lo: u64,
+        hi: u64,
+        after: Option<&[u8]>,
+        limit: usize,
+        max_bytes: usize,
+    ) -> Result<ScanPage> {
+        self.inner.check_open()?;
+        let mut page = ScanPage::default();
+        if lo > hi {
+            return Ok(page);
+        }
+        let limit = limit.max(1);
+        // Keys are never empty, so "after (lo, [])" means "from the first key of token lo".
+        let after = after.unwrap_or_default();
+        let state = self.inner.state.read().unwrap().clone();
+        let mut sources: Vec<Box<dyn Iterator<Item = Result<Record>>>> = Vec::new();
+        // The smallest last position of a memtable copy that was cut short.
+        let mut boundary: Option<(u64, Vec<u8>)> = None;
+        for memtable in std::iter::once(&state.active).chain(state.immutable.as_ref()) {
+            let (records, cut) = memtable.range_after(lo, after, hi, limit, max_bytes);
+            if cut && let Some(last) = records.last() {
+                let last = (token(&last.key), last.key.clone());
+                if boundary.as_ref().is_none_or(|b| last < *b) {
+                    boundary = Some(last);
+                }
+            }
+            sources.push(Box::new(records.into_iter().map(Ok)));
+        }
+        for table in &state.tables {
+            if table.meta.count == 0 || hi < table.meta.min_token || lo > table.meta.max_token {
+                continue;
+            }
+            let records = table
+                .iter_from(lo, after)
+                .take_while(move |r| r.as_ref().map_or(true, |r| token(&r.key) <= hi));
+            sources.push(Box::new(records));
+        }
+        let mut merged = MergeIter::new(sources);
+        let mut bytes = 0usize;
+        while page.records.len() < limit && bytes < max_bytes {
+            let Some(next) = merged.next() else {
+                page.more = boundary.is_some();
+                return Ok(page);
+            };
+            let (record, _) = next?;
+            if let Some((bt, bk)) = &boundary
+                && (token(&record.key), &record.key) > (*bt, bk)
+            {
+                page.more = true;
+                return Ok(page);
+            }
+            bytes += record.key.len() + record.value.as_ref().map_or(0, Vec::len);
+            page.records.push(record);
+        }
+        // A memtable copy cut short may hold nothing more, but its memtable does.
+        page.more = boundary.is_some() || merged.next().transpose()?.is_some();
+        Ok(page)
     }
 
     /// Writes the memtable to a new SSTable now. Returns false if there was nothing to flush.
@@ -786,17 +866,18 @@ fn write_table(
     Ok(Some(SsTable::open(&path, id)?))
 }
 
-/// K-way merge of sorted table iterators. Yields the newest version of each key and how many
-/// older versions of it were skipped.
-pub(crate) struct MergeIter {
-    sources: Vec<SstIter>,
+/// K-way merge of sorted record iterators (tables, or memtable pages in [`Engine::scan_page`]).
+/// Each source must hold at most one version of a key. Yields the newest version of each key
+/// and how many older versions of it were skipped.
+pub(crate) struct MergeIter<I = SstIter> {
+    sources: Vec<I>,
     heap: BinaryHeap<Reverse<(u64, Vec<u8>, usize)>>,
     heads: Vec<Option<Record>>,
     error: Option<StorageError>,
 }
 
-impl MergeIter {
-    pub(crate) fn new(sources: Vec<SstIter>) -> Self {
+impl<I: Iterator<Item = Result<Record>>> MergeIter<I> {
+    pub(crate) fn new(sources: Vec<I>) -> Self {
         let n = sources.len();
         let mut m = Self {
             sources,
@@ -822,7 +903,7 @@ impl MergeIter {
     }
 }
 
-impl Iterator for MergeIter {
+impl<I: Iterator<Item = Result<Record>>> Iterator for MergeIter<I> {
     type Item = Result<(Record, u64)>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -1214,6 +1295,124 @@ mod tests {
             );
         }
         assert_eq!(e.scan_range(TokenRange::FULL).unwrap().len(), 2_000);
+    }
+
+    /// Reads `[lo, hi]` page by page, continuing after the last record of each page.
+    fn pages(e: &Engine, lo: u64, hi: u64, limit: usize, max_bytes: usize) -> Vec<Record> {
+        let (mut out, mut pos, mut after) = (Vec::new(), lo, None::<Vec<u8>>);
+        loop {
+            let page = e
+                .scan_page(pos, hi, after.as_deref(), limit, max_bytes)
+                .unwrap();
+            assert!(page.records.len() <= limit.max(1));
+            assert!(!page.more || !page.records.is_empty());
+            // Pages only move forward: a repeated record would also make this loop endless.
+            if let (Some(first), Some(after)) = (page.records.first(), &after) {
+                assert!(
+                    (token(&first.key), &first.key) > (pos, after),
+                    "a page went back"
+                );
+            }
+            out.extend(page.records);
+            if !page.more {
+                return out;
+            }
+            let last = out.last().unwrap();
+            (pos, after) = (token(&last.key), Some(last.key.clone()));
+        }
+    }
+
+    #[test]
+    fn pages_cover_a_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = Engine::open(dir.path(), opts()).unwrap();
+        // Three SSTables and the memtable, each holding versions of the same keys: newer
+        // values, deletes, and writes older than what a table already holds.
+        for i in 0..600u64 {
+            e.put(Record::put(
+                format!("k{i}"),
+                format!("v1-{i}"),
+                ts(1_000 + i),
+            ))
+            .unwrap();
+        }
+        e.flush().unwrap();
+        for i in (0..600u64).step_by(3) {
+            e.put(Record::put(format!("k{i}"), "v2", ts(5_000 + i)))
+                .unwrap();
+        }
+        e.flush().unwrap();
+        for i in (0..600u64).step_by(5) {
+            e.put(Record::tombstone(format!("k{i}"), ts(6_000 + i)))
+                .unwrap();
+            e.put(Record::put(format!("k{}", i + 1), "old", ts(i)))
+                .unwrap();
+        }
+        e.flush().unwrap();
+        for i in (0..700u64).step_by(7) {
+            e.put(Record::put(format!("k{i}"), "memtable", ts(9_000 + i)))
+                .unwrap();
+            e.put(Record::put(format!("k{}", i + 2), vec![b'x'; 200], ts(i)))
+                .unwrap();
+        }
+        // Freeze that memtable the way a flush does before it writes the table, so it is the
+        // immutable memtable, and write a fourth layer into the new active one.
+        {
+            let mut state = e.inner.state.write().unwrap();
+            let frozen = std::mem::replace(&mut state.active, Arc::new(Memtable::new()));
+            state.immutable = Some(frozen);
+        }
+        for i in (0..600u64).step_by(11) {
+            e.put(Record::put(format!("k{i}"), "active", ts(12_000 + i)))
+                .unwrap();
+            e.put(Record::put(format!("k{}", i + 3), "stale", ts(i)))
+                .unwrap();
+        }
+        e.put(Record::tombstone("k14", ts(20_000))).unwrap();
+        assert!(e.inner.state.read().unwrap().immutable.is_some());
+        assert_eq!(e.stats().sstables, 3);
+        let one = token(b"k42");
+        let intervals = [
+            (0, u64::MAX),
+            (u64::MAX / 3, u64::MAX / 3 * 2),
+            (one, one),
+            (u64::MAX - 5, u64::MAX),
+        ];
+        for (lo, hi) in intervals {
+            let expected = e
+                .scan_range(TokenRange::new(lo.wrapping_sub(1), hi))
+                .unwrap();
+            for (limit, max_bytes) in [(1, usize::MAX), (7, usize::MAX), (1_000, 64), (0, 1)] {
+                let got = pages(&e, lo, hi, limit, max_bytes);
+                assert_eq!(
+                    got, expected,
+                    "[{lo}, {hi}] limit {limit}, {max_bytes} bytes"
+                );
+            }
+        }
+        // The full ring: every key once, the newest version of each.
+        let all = pages(&e, 0, u64::MAX, 13, usize::MAX);
+        // 600 keys, plus k602..k693 and k604..k695 (every seventh) only in the memtable.
+        assert_eq!(all.len(), 628);
+        let position = |r: &Record| (token(&r.key), r.key.clone());
+        assert!(all.windows(2).all(|w| position(&w[0]) < position(&w[1])));
+        let find = |k: &str| all.iter().find(|r| r.key == k.as_bytes()).unwrap().clone();
+        assert!(find("k5").is_tombstone());
+        assert_eq!(find("k6").value.unwrap(), b"v2");
+        assert_eq!(find("k7").value.unwrap(), b"memtable");
+        // The active memtable's newer versions and deletes win over the immutable one's.
+        assert_eq!(find("k11").value.unwrap(), b"active");
+        assert_eq!(find("k77").value.unwrap(), b"active");
+        assert!(find("k14").is_tombstone());
+        // Older writes in either memtable lose to the SSTables' versions.
+        assert_eq!(find("k1").value.unwrap(), b"v1-1");
+        assert_eq!(find("k2").value.unwrap(), b"v1-2");
+        assert_eq!(find("k3").value.unwrap(), b"v2");
+        assert_eq!(find("k604").value.unwrap(), vec![b'x'; 200]);
+        assert_eq!(
+            e.scan_page(10, 9, None, 10, 10).unwrap(),
+            ScanPage::default()
+        );
     }
 
     #[test]

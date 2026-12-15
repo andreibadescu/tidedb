@@ -1,6 +1,7 @@
 //! Model-based property test: random operations are applied to the engine and to a plain
 //! `BTreeMap` "model", and both must agree on every read, including across flushes,
-//! compactions (with tombstone purging), clean restarts and simulated crashes.
+//! compactions (with tombstone purging), clean restarts and simulated crashes. Reading the
+//! whole ring page by page must give the same records as one full scan.
 //!
 //! Writes arrive out of order, but never older than the tombstone grace period. That is
 //! the operating rule the grace period exists for: once a tombstone is older than the
@@ -82,7 +83,16 @@ fn check(engine: &Engine, model: &BTreeMap<Vec<u8>, Record>) {
             assert_eq!(engine.get(&key(k)).unwrap().as_ref(), Some(live));
         }
     }
-    let mut live: Vec<Record> = engine.scan_range(TokenRange::FULL).unwrap();
+    let all = engine.scan_range(TokenRange::FULL).unwrap();
+    // Reading the ring page by page, cut by count or by bytes, gives exactly the same records.
+    for (limit, max_bytes) in [(1, usize::MAX), (3, usize::MAX), (100, 30), (2, 60)] {
+        assert_eq!(
+            pages(engine, limit, max_bytes),
+            all,
+            "limit {limit}, {max_bytes} bytes"
+        );
+    }
+    let mut live = all;
     live.retain(|r| !r.is_tombstone());
     live.sort_by(|a, b| a.key.cmp(&b.key));
     let expected: Vec<Record> = model
@@ -91,6 +101,28 @@ fn check(engine: &Engine, model: &BTreeMap<Vec<u8>, Record>) {
         .cloned()
         .collect();
     assert_eq!(live, expected);
+}
+
+/// Every record of the ring, read with `scan_page` from the position after each page.
+fn pages(engine: &Engine, limit: usize, max_bytes: usize) -> Vec<Record> {
+    let (mut out, mut lo, mut after) = (Vec::new(), 0u64, None::<Vec<u8>>);
+    loop {
+        let page = engine
+            .scan_page(lo, u64::MAX, after.as_deref(), limit, max_bytes)
+            .unwrap();
+        assert!(page.records.len() <= limit);
+        // Pages only move forward: a repeated record would also make this loop endless.
+        if let (Some(first), Some(after)) = (page.records.first(), &after) {
+            let first = (tidedb_storage::token(&first.key), &first.key);
+            assert!(first > (lo, after), "a page went back");
+        }
+        out.extend(page.records);
+        if !page.more {
+            return out;
+        }
+        let last = out.last().expect("a page that has more is not empty");
+        (lo, after) = (tidedb_storage::token(&last.key), Some(last.key.clone()));
+    }
 }
 
 fn run(dir: &Path, ops: Vec<Op>) {

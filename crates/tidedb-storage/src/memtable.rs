@@ -85,6 +85,39 @@ impl Memtable {
             })
             .collect()
     }
+
+    /// Records after the position `(lo, after)` with a token up to `hi`, in order: at most
+    /// `limit` of them, stopping once their keys and values hold `max_bytes`. Also returns
+    /// whether it stopped before the end of the interval.
+    pub fn range_after(
+        &self,
+        lo: u64,
+        after: &[u8],
+        hi: u64,
+        limit: usize,
+        max_bytes: usize,
+    ) -> (Vec<Record>, bool) {
+        let map = self.map.read().unwrap();
+        let upper = match hi.checked_add(1) {
+            Some(next) => Bound::Excluded((next, Vec::new())),
+            None => Bound::Unbounded,
+        };
+        let mut entries = map.range((Bound::Excluded((lo, after.to_vec())), upper));
+        let (mut out, mut bytes) = (Vec::new(), 0usize);
+        while out.len() < limit && bytes < max_bytes {
+            let Some(((_, key), (ts, value))) = entries.next() else {
+                return (out, false);
+            };
+            bytes += key.len() + value.as_ref().map_or(0, Vec::len);
+            out.push(Record {
+                key: key.clone(),
+                ts: *ts,
+                value: value.clone(),
+            });
+        }
+        let cut = entries.next().is_some();
+        (out, cut)
+    }
 }
 
 #[cfg(test)]

@@ -24,7 +24,7 @@ pub mod snapshot;
 pub mod sstable;
 pub mod wal;
 
-pub use engine::{CompactionStats, Engine, EngineOptions, EngineStats, SnapshotFile};
+pub use engine::{CompactionStats, Engine, EngineOptions, EngineStats, ScanPage, SnapshotFile};
 pub use error::{Result, StorageError};
 pub use wal::SyncMode;
 

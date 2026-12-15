@@ -2,7 +2,7 @@
 
 ## 1. Storage engine
 
-- [ ] 1.1 Make the compaction merge generic over its sources, add `SsTable::iter_from(lo, after)` and `Engine::scan_page(lo, hi, after, limit, max_bytes)`; verify with unit tests (memtable, immutable memtable and SSTables holding versions of the same keys, wrapping and single-token intervals, byte limit) and a model-based property test that pages equal `scan_range`, broken once (the SSTable start block off by one; the start position ignored) to confirm a test fails
+- [x] 1.1 Make the compaction merge generic over its sources, add `SsTable::iter_from(lo, after)` and `Engine::scan_page(lo, hi, after, limit, max_bytes)`; verify with unit tests (memtable, immutable memtable and SSTables holding versions of the same keys, wrapping and single-token intervals, byte limit) and a model-based property test that pages equal `scan_range`, broken once (the SSTable start block off by one; the start position ignored) to confirm a test fails
 
 ## 2. Node
 

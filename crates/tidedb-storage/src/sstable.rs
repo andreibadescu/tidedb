@@ -333,15 +333,34 @@ impl SsTable {
             table: self.clone(),
             block: 0,
             buf: Vec::new().into_iter(),
+            after: None,
+        }
+    }
+
+    /// Iterates, in order, over the records after the position `(token, key)`: it starts at
+    /// the block that holds that position (found in the block index) and skips what comes
+    /// before it in that block.
+    pub fn iter_from(self: &Arc<Self>, token: u64, key: &[u8]) -> SstIter {
+        let block = self
+            .index
+            .partition_point(|e| (e.first_token, e.first_key.as_slice()) <= (token, key))
+            .saturating_sub(1);
+        SstIter {
+            table: self.clone(),
+            block,
+            buf: Vec::new().into_iter(),
+            after: Some((token, key.to_vec())),
         }
     }
 }
 
-/// Streaming iterator over a table, used by compaction.
+/// Streaming iterator over a table, used by compaction and paged scans.
 pub struct SstIter {
     table: Arc<SsTable>,
     block: usize,
     buf: std::vec::IntoIter<Record>,
+    /// Records up to this position are skipped (only in the first block read).
+    after: Option<(u64, Vec<u8>)>,
 }
 
 impl Iterator for SstIter {
@@ -350,6 +369,12 @@ impl Iterator for SstIter {
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             if let Some(r) = self.buf.next() {
+                if let Some((t, k)) = &self.after {
+                    if (token(&r.key), &r.key) <= (*t, k) {
+                        continue;
+                    }
+                    self.after = None;
+                }
                 return Some(Ok(r));
             }
             if self.block >= self.table.index.len() {
