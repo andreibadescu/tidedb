@@ -435,8 +435,9 @@ impl Engine {
     /// of each key (tombstones included) that comes after the position `(lo, after)`, in
     /// `(token, key)` order. Without `after` the page starts at the first key of token `lo`.
     ///
-    /// The page ends after `limit` records (at least 1) or once its keys and values hold
-    /// `max_bytes`; `more` tells whether records follow in the interval. Unlike
+    /// The page ends after `limit` records or once its keys and values hold `max_bytes` (both
+    /// at least 1, so a page holds a record whenever one follows the start; a record larger
+    /// than `max_bytes` comes alone); `more` tells whether records follow in the interval. Unlike
     /// [`Engine::scan_range`] this never loads the rest of the interval: it merges the
     /// memtables (copying at most `limit` records or `max_bytes` from each) with every SSTable
     /// read block by block from the block that holds the start position. A memtable copy cut
@@ -455,6 +456,9 @@ impl Engine {
             return Ok(page);
         }
         let limit = limit.max(1);
+        // With 0 bytes no memtable record would be copied, so no memtable boundary would be
+        // known and the page would come back empty.
+        let max_bytes = max_bytes.max(1);
         // Keys are never empty, so "after (lo, [])" means "from the first key of token lo".
         let after = after.unwrap_or_default();
         let state = self.inner.state.read().unwrap().clone();
@@ -1320,6 +1324,25 @@ mod tests {
             let last = out.last().unwrap();
             (pos, after) = (token(&last.key), Some(last.key.clone()));
         }
+    }
+
+    #[test]
+    fn zero_limits_still_make_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = Engine::open(dir.path(), opts()).unwrap();
+        let mut keys = ["alpha", "beta", "gamma"];
+        keys.sort_by_key(|k| (token(k.as_bytes()), *k));
+        for k in keys {
+            e.put(Record::put(k, "old", ts(1))).unwrap();
+        }
+        e.flush().unwrap();
+        e.put(Record::put(keys[0], "new", ts(2))).unwrap();
+        let page = e.scan_page(0, u64::MAX, None, 0, 0).unwrap();
+        assert_eq!(page.records, vec![Record::put(keys[0], "new", ts(2))]);
+        assert!(page.more);
+        let all = pages(&e, 0, u64::MAX, 0, 0);
+        let values: Vec<_> = all.iter().map(|r| r.value.as_deref().unwrap()).collect();
+        assert_eq!(values, [&b"new"[..], b"old", b"old"]);
     }
 
     #[test]
