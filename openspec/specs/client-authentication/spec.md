@@ -10,9 +10,10 @@ role allows (monitor, read, write or admin).
 ### Requirement: Token file
 A node SHALL accept `--auth-tokens FILE` (`TIDEDB_AUTH_TOKENS`); without it the client API SHALL
 stay open, as before. The file SHALL list one token per line as `NAME ROLE sha256:HEX`, HEX being
-the token's SHA-256 in lowercase hex, and blank lines and `#` comments SHALL be ignored. A file
-that cannot be read, any user may write, has an invalid line, repeats a name or a hash, or lists
-no tokens SHALL stop the node before it listens, with an error naming the file and the line.
+the token's SHA-256 in lowercase hex; blank lines and `#` comments SHALL be ignored. A file that
+cannot be read, that its group or other users may write, has an invalid line, repeats a name or
+a hash, or lists no tokens SHALL stop the node before it listens, with an error naming the file
+and the line.
 
 #### Scenario: Open without a token file
 - **WHEN** a node starts without `--auth-tokens`
@@ -26,16 +27,24 @@ no tokens SHALL stop the node before it listens, with an error naming the file a
 - **WHEN** a node starts with a valid token file whose mode is 0666
 - **THEN** it exits with a non-zero code before listening, and the error names the file and its mode
 
+#### Scenario: Token file the group may change rejected
+- **WHEN** a node starts with a valid token file whose mode is 0664
+- **THEN** it exits with a non-zero code before listening, and the error names the file and its mode, while modes 0644, 0640, 0440 and 0600 are accepted
+
 ### Requirement: Bearer tokens
-With a token file, every client API request except `GET /health/live` and `GET /health/ready`
-SHALL carry `Authorization: Bearer TOKEN` for a token in the file. A missing or unknown token
-SHALL get `401` with code `unauthorized` and a `WWW-Authenticate: Bearer` header, in the API's
-error format, before the request reaches its handler. The node SHALL keep only the hashes of
-tokens, and the peer API SHALL NOT be affected.
+With a token file, every client API request except `GET` (and `HEAD`) `/health/live` and
+`/health/ready` SHALL carry `Authorization: Bearer TOKEN` for a token in the file. A missing or
+unknown token SHALL get `401` with code `unauthorized` and a `WWW-Authenticate: Bearer` header,
+in the API's error format, before the request reaches its handler. The node SHALL keep only the
+hashes of tokens, and the peer API SHALL NOT be affected.
 
 #### Scenario: Health stays open
 - **WHEN** `/health/live` and `/health/ready` are requested without a token from a ready node with a token file
 - **THEN** both answer `200`
+
+#### Scenario: Other methods on the health paths need a token
+- **WHEN** `POST /health/live` is sent to a node with a token file, once without a token and once with a valid one
+- **THEN** the first gets `401` and the second `405`
 
 #### Scenario: Request without a token refused
 - **WHEN** a client puts a key without an `Authorization` header to a node with a token file
@@ -64,7 +73,7 @@ naming the role needed.
 A node SHALL notice a change to its token file within 5 seconds. A changed file that is valid
 SHALL replace the tokens without a restart. A changed file that cannot be read or is invalid
 SHALL be logged as an error and SHALL leave the previous tokens in effect, as SHALL a file that
-any user may write.
+its group or other users may write.
 
 #### Scenario: Token revoked without a restart
 - **WHEN** a token's line is removed from the token file of a running node and a new token's line is added

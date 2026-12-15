@@ -11,7 +11,7 @@ The image SHALL be built from the repository with `docker build .`. A build stag
 
 #### Scenario: Build from a clean checkout
 - **WHEN** `docker build -t tidedb .` runs in a clean checkout
-- **THEN** the build succeeds, the image contains `/usr/local/bin/tidedb-server` and `/usr/local/bin/tidedb`, and it contains no Rust toolchain or source code
+- **THEN** the build succeeds, the image contains `/usr/local/bin/tidedb-server`, `/usr/local/bin/tidedb` and `/usr/local/bin/tidedb-operator`, and it contains no Rust toolchain or source code
 
 ### Requirement: Secure runtime defaults
 The container SHALL run as a non-root user (UID 10001) and SHALL work with a read-only root filesystem when `/var/lib/tidedb` is writable. Its default command SHALL be `tidedb-server`, configured to listen on all interfaces and log JSON.
