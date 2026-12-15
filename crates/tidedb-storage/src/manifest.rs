@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Result, StorageError};
 
-const FILE: &str = "MANIFEST";
+pub const FILE: &str = "MANIFEST";
 pub const FORMAT_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

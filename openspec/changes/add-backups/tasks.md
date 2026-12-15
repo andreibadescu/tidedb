@@ -2,7 +2,7 @@
 
 ## 1. Storage engine
 
-- [ ] 1.1 Add `Engine::snapshot(dest)` (flush, hard links, MANIFEST under the maintenance lock), `snapshot::open_tables(dir)` and `merge_newest(tables)`; verify with unit tests of a snapshot with memtable data and tombstones (same inode), of a snapshot that outlives compaction, of an existing destination and of merging two snapshots, each broken once (no flush; copying the list without the lock) to confirm a test fails
+- [ ] 1.1 Add `Engine::snapshot(dest)` (flush, hard links, MANIFEST under the maintenance lock), `snapshot::open_tables(dir)` and `merge_newest(tables)`; verify with unit tests of a snapshot with memtable data and tombstones (same inode), of a snapshot that outlives compaction, of an existing destination and of merging two snapshots, each broken once (no flush; symbolic links instead of hard links) to confirm a test fails
 
 ## 2. Node
 

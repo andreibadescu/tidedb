@@ -8,9 +8,12 @@ use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use serde::{Deserialize, Serialize};
-use tidedb_types::api::{ErrorDetail, ErrorResponse, TIMESTAMP_HEADER, WriteResponse};
+use tidedb_types::api::{
+    ErrorDetail, ErrorResponse, LoadResponse, MAX_LOAD_BYTES, SnapshotRequest, TIMESTAMP_HEADER,
+    WriteResponse,
+};
 use tidedb_types::{Consistency, MAX_VALUE_LEN};
 
 use crate::error::RequestError;
@@ -26,6 +29,16 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/v1/admin/cleanup", post(admin_cleanup))
         .route("/v1/admin/decommission", post(admin_decommission))
         .route("/v1/admin/remove/{node_id}", post(admin_remove))
+        .route(
+            "/v1/admin/snapshots",
+            post(create_snapshot).get(list_snapshots),
+        )
+        .route("/v1/admin/snapshots/{name}", delete(delete_snapshot))
+        .route("/v1/admin/snapshots/{name}/{*file}", get(snapshot_file))
+        .route(
+            "/v1/admin/load",
+            post(admin_load).layer(DefaultBodyLimit::max(MAX_LOAD_BYTES)),
+        )
         .route("/metrics", get(metrics))
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
@@ -56,6 +69,8 @@ impl ApiError {
         match &self.0 {
             RequestError::Invalid(_) => (StatusCode::BAD_REQUEST, "invalid_request"),
             RequestError::TooLarge(_) => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
+            RequestError::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
+            RequestError::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
             RequestError::InsufficientReplicas { .. } => {
                 (StatusCode::SERVICE_UNAVAILABLE, "insufficient_replicas")
             }
@@ -332,6 +347,90 @@ async fn admin_remove(
         .map_err(|_| RequestError::Invalid(format!("{id:?} is not a node ID")))?;
     let node = node(&shared)?;
     Ok(json(StatusCode::ACCEPTED, &node.remove_member(id).await?))
+}
+
+async fn create_snapshot(
+    State(shared): State<Arc<Shared>>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, ApiError> {
+    let body = body.map_err(|e| RequestError::Invalid(e.body_text()))?;
+    let req: SnapshotRequest = serde_json::from_slice(&body)
+        .map_err(|e| RequestError::Invalid(format!("expected {{\"name\": \"...\"}}: {e}")))?;
+    let node = node(&shared)?;
+    Ok(json(
+        StatusCode::CREATED,
+        &node.take_snapshot(&req.name).await?,
+    ))
+}
+
+async fn list_snapshots(State(shared): State<Arc<Shared>>) -> Result<Response, ApiError> {
+    let node = node(&shared)?;
+    Ok(json(StatusCode::OK, &node.list_snapshots().await?))
+}
+
+async fn delete_snapshot(
+    State(shared): State<Arc<Shared>>,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<Response, ApiError> {
+    let Path(name) = path.map_err(|e| RequestError::Invalid(e.body_text()))?;
+    let node = node(&shared)?;
+    node.delete_snapshot(&name).await?;
+    Ok(json(
+        StatusCode::OK,
+        &tidedb_types::api::OperationResponse {
+            operation: "delete snapshot".into(),
+            status: "deleted".into(),
+            detail: Some(name),
+        },
+    ))
+}
+
+/// Streams one file of a snapshot, so a large SSTable never has to fit in memory.
+async fn snapshot_file(
+    State(shared): State<Arc<Shared>>,
+    path: Result<Path<(String, String)>, PathRejection>,
+) -> Result<Response, ApiError> {
+    let Path((name, file)) = path.map_err(|e| RequestError::Invalid(e.body_text()))?;
+    let node = node(&shared)?;
+    let (path, bytes) = node.snapshot_file(&name, &file).await?;
+    let f = tokio::fs::File::open(&path)
+        .await
+        .map_err(|e| RequestError::Internal(format!("snapshot file {file:?}: {e}")))?;
+    let body =
+        axum::body::Body::from_stream(tokio_util::io::ReaderStream::with_capacity(f, 64 * 1024));
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (header::CONTENT_LENGTH, bytes.to_string()),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+/// Loads a postcard-encoded `Vec<Record>`, keeping each record's timestamp.
+async fn admin_load(
+    State(shared): State<Arc<Shared>>,
+    query: Result<Query<KvQuery>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, ApiError> {
+    let cl = consistency(query)?;
+    let body = body.map_err(|e| {
+        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            RequestError::TooLarge(format!("a load is at most {MAX_LOAD_BYTES} bytes"))
+        } else {
+            RequestError::Invalid(e.body_text())
+        }
+    })?;
+    let records: Vec<tidedb_types::Record> = postcard::from_bytes(&body).map_err(|e| {
+        RequestError::Invalid(format!(
+            "the body is not a postcard-encoded list of records: {e}"
+        ))
+    })?;
+    let node = node(&shared)?;
+    let records = node.load(records, cl).await?;
+    Ok(json(StatusCode::OK, &LoadResponse { records }))
 }
 
 #[derive(Serialize)]

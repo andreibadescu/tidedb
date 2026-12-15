@@ -86,6 +86,13 @@ pub struct EngineStats {
     pub tombstones_purged: u64,
 }
 
+/// A file of a snapshot: its path relative to the snapshot directory and its size.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SnapshotFile {
+    pub path: String,
+    pub bytes: u64,
+}
+
 /// What a compaction did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CompactionStats {
@@ -427,6 +434,23 @@ impl Engine {
         self.inner.compact_until_settled()
     }
 
+    /// Takes a snapshot into `dest`, a new directory whose parent exists: flushes the
+    /// memtable, then hard-links every live SSTable into `dest/sst/` and writes
+    /// `dest/MANIFEST`, while no flush or compaction can change the list of files. The result
+    /// is a valid engine directory holding every write made before the call. A hard link is a
+    /// second name for the same file, so the snapshot costs no disk space until compaction
+    /// deletes the original name, and it stays readable afterwards. Fails if `dest` exists.
+    pub fn snapshot(&self, dest: &Path) -> Result<Vec<SnapshotFile>> {
+        self.inner.check_open()?;
+        // Fails atomically if `dest` exists, before anything else is touched.
+        std::fs::create_dir(dest)?;
+        let result = self.inner.snapshot(dest);
+        if result.is_err() {
+            let _ = std::fs::remove_dir_all(dest);
+        }
+        result
+    }
+
     /// Merges every SSTable into one.
     pub fn compact(&self) -> Result<CompactionStats> {
         self.inner.check_open()?;
@@ -512,6 +536,48 @@ impl Inner {
 
     fn flush(&self) -> Result<bool> {
         let _maintenance = self.maintenance.lock().unwrap();
+        self.flush_locked()
+    }
+
+    /// Links the live SSTables into `dest` (which exists and is empty) after a flush, holding
+    /// the maintenance lock so that no compaction deletes a file before it is linked.
+    fn snapshot(&self, dest: &Path) -> Result<Vec<SnapshotFile>> {
+        let _maintenance = self.maintenance.lock().unwrap();
+        self.flush_locked()?;
+        let tables = self.state.read().unwrap().tables.clone();
+        let sst = dest.join("sst");
+        std::fs::create_dir(&sst)?;
+        let mut files = Vec::new();
+        let mut ids = Vec::new();
+        for t in tables.iter().rev() {
+            let link = table_path(&sst, t.id);
+            std::fs::hard_link(&t.path, &link)?;
+            ids.push(t.id);
+            files.push(SnapshotFile {
+                path: format!("sst/{}", link.file_name().unwrap().to_string_lossy()),
+                bytes: t.size,
+            });
+        }
+        crate::sync_dir(&sst, self.opts.fsync)?;
+        let manifest = Manifest {
+            format_version: manifest::FORMAT_VERSION,
+            next_file_id: ids.iter().max().map_or(1, |m| m + 1),
+            sstables: ids,
+        };
+        manifest.save(dest, self.opts.fsync)?;
+        files.insert(
+            0,
+            SnapshotFile {
+                path: manifest::FILE.to_string(),
+                bytes: std::fs::metadata(dest.join(manifest::FILE))?.len(),
+            },
+        );
+        tracing::info!(dir = %dest.display(), sstables = files.len() - 1, "took a snapshot");
+        Ok(files)
+    }
+
+    /// Caller holds the maintenance lock.
+    fn flush_locked(&self) -> Result<bool> {
         let started = Instant::now();
         // Freeze: swap in an empty memtable and start a new log segment, atomically with
         // respect to writes.
@@ -722,7 +788,7 @@ fn write_table(
 
 /// K-way merge of sorted table iterators. Yields the newest version of each key and how many
 /// older versions of it were skipped.
-struct MergeIter {
+pub(crate) struct MergeIter {
     sources: Vec<SstIter>,
     heap: BinaryHeap<Reverse<(u64, Vec<u8>, usize)>>,
     heads: Vec<Option<Record>>,
@@ -730,7 +796,7 @@ struct MergeIter {
 }
 
 impl MergeIter {
-    fn new(sources: Vec<SstIter>) -> Self {
+    pub(crate) fn new(sources: Vec<SstIter>) -> Self {
         let n = sources.len();
         let mut m = Self {
             sources,
@@ -1176,5 +1242,170 @@ mod tests {
         }
         e.close().unwrap();
         assert!(matches!(e.get(b"k1"), Err(StorageError::Closed)));
+    }
+
+    /// Everything a snapshot directory returns, merged.
+    fn read_snapshot(dir: &Path) -> Vec<Record> {
+        let tables = crate::snapshot::open_tables(dir).unwrap();
+        crate::snapshot::merge_newest(&tables)
+            .collect::<Result<Vec<_>>>()
+            .unwrap()
+    }
+
+    /// The newest version of each key, in `(token, key)` order.
+    fn newest(records: &[Record]) -> Vec<Record> {
+        let mut map: BTreeMap<(u64, Vec<u8>), Record> = BTreeMap::new();
+        for r in records {
+            let k = (token(&r.key), r.key.clone());
+            if map.get(&k).is_none_or(|old| old.ts < r.ts) {
+                map.insert(k, r.clone());
+            }
+        }
+        map.into_values().collect()
+    }
+
+    /// Writes 300 versions of 100 keys (every seventh a tombstone), flushing twice on the way,
+    /// so the data ends up in two SSTables and the memtable.
+    fn write_versions(e: &Engine, from: u64) -> Vec<Record> {
+        let mut written = Vec::new();
+        for i in from..from + 300 {
+            let key = format!("key-{}", i % 100);
+            let r = if i % 7 == 0 {
+                Record::tombstone(key, ts(i))
+            } else {
+                Record::put(key, format!("v{i}"), ts(i))
+            };
+            e.put(r.clone()).unwrap();
+            written.push(r);
+            if i == from + 100 || i == from + 200 {
+                e.flush().unwrap();
+            }
+        }
+        written
+    }
+
+    #[test]
+    fn snapshot_holds_every_acknowledged_write() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let e = Engine::open(dir.path().join("data"), opts()).unwrap();
+        let written = write_versions(&e, 1);
+        assert!(
+            e.stats().memtable_bytes > 0,
+            "the last writes are only in the memtable"
+        );
+        let snap = dir.path().join("snap");
+        let files = e.snapshot(&snap).unwrap();
+        assert_eq!(files[0].path, "MANIFEST");
+        let ssts = &files[1..];
+        assert_eq!(
+            ssts.len(),
+            3,
+            "two flushes and the snapshot's own: {files:?}"
+        );
+        for f in ssts {
+            let linked = std::fs::metadata(snap.join(&f.path)).unwrap();
+            let live = std::fs::metadata(dir.path().join("data").join(&f.path)).unwrap();
+            assert_eq!(linked.ino(), live.ino(), "{} is a hard link", f.path);
+            assert_eq!(linked.len(), f.bytes);
+        }
+        let got = read_snapshot(&snap);
+        let want = newest(&written);
+        assert!(want.iter().any(|r| r.is_tombstone()));
+        assert_eq!(got.len(), 100);
+        assert_eq!(got, want);
+        // The snapshot is a valid engine directory.
+        let copy = Engine::open(&snap, opts()).unwrap();
+        assert_eq!(copy.get(b"key-5").unwrap(), e.get(b"key-5").unwrap());
+    }
+
+    #[test]
+    fn snapshot_outlives_compaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = Engine::open(dir.path().join("data"), opts()).unwrap();
+        let before = write_versions(&e, 1);
+        let snap = dir.path().join("snap");
+        let files = e.snapshot(&snap).unwrap();
+        // More writes, new keys and overwrites, then merge everything: the files the snapshot
+        // was taken from are deleted.
+        write_versions(&e, 1_000);
+        for i in 0..50 {
+            e.put(Record::put(format!("new-{i}"), "x", ts(5_000 + i)))
+                .unwrap();
+        }
+        e.compact().unwrap();
+        assert_eq!(e.stats().sstables, 1);
+        for f in &files[1..] {
+            assert!(
+                !dir.path().join("data").join(&f.path).exists(),
+                "{} was compacted away",
+                f.path
+            );
+        }
+        assert_eq!(read_snapshot(&snap), newest(&before));
+    }
+
+    #[test]
+    fn snapshot_into_an_existing_directory_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = Engine::open(dir.path().join("data"), opts()).unwrap();
+        e.put(Record::put("k", "v", ts(1))).unwrap();
+        let snap = dir.path().join("snap");
+        std::fs::create_dir(&snap).unwrap();
+        std::fs::write(snap.join("keep"), "mine").unwrap();
+        let err = e.snapshot(&snap).unwrap_err();
+        assert!(
+            matches!(&err, StorageError::Io(io) if io.kind() == std::io::ErrorKind::AlreadyExists),
+            "{err}"
+        );
+        let names: Vec<_> = std::fs::read_dir(&snap)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["keep"]);
+        assert_eq!(std::fs::read(snap.join("keep")).unwrap(), b"mine");
+        assert_eq!(
+            e.stats().flushes,
+            0,
+            "nothing was flushed for a refused snapshot"
+        );
+    }
+
+    #[test]
+    fn merged_snapshots_keep_the_newest_version() {
+        let dir = tempfile::tempdir().unwrap();
+        // Two "replicas" that saw different versions of the same keys.
+        let a = Engine::open(dir.path().join("a"), opts()).unwrap();
+        let b = Engine::open(dir.path().join("b"), opts()).unwrap();
+        let mut all = write_versions(&a, 1);
+        for i in 0..100u64 {
+            let key = format!("key-{i}");
+            let r = match i % 3 {
+                0 => Record::tombstone(key, ts(10_000 + i)),
+                1 => Record::put(key, format!("b{i}"), ts(10_000 + i)),
+                _ => Record::put(key, "older", ts(0)),
+            };
+            b.put(r.clone()).unwrap();
+            all.push(r);
+        }
+        a.snapshot(&dir.path().join("snap-a")).unwrap();
+        b.snapshot(&dir.path().join("snap-b")).unwrap();
+        let mut tables = crate::snapshot::open_tables(&dir.path().join("snap-a")).unwrap();
+        tables.extend(crate::snapshot::open_tables(&dir.path().join("snap-b")).unwrap());
+        let got: Vec<Record> = crate::snapshot::merge_newest(&tables)
+            .collect::<Result<_>>()
+            .unwrap();
+        assert_eq!(got.len(), 100, "each key once");
+        assert_eq!(got, newest(&all));
+        let keys: Vec<_> = got.iter().map(|r| (token(&r.key), r.key.clone())).collect();
+        assert!(
+            keys.windows(2).all(|w| w[0] < w[1]),
+            "in (token, key) order"
+        );
+        assert!(got.iter().filter(|r| r.is_tombstone()).count() >= 30);
+        assert!(
+            got.iter()
+                .any(|r| r.value.as_deref() == Some(b"b1".as_slice()))
+        );
     }
 }

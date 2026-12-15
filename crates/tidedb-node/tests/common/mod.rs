@@ -225,6 +225,18 @@ impl Client {
         self.send(self.http.post(format!("{}{path}", self.base)))
             .await
     }
+    pub async fn post_body(&self, path: &str, body: impl Into<Vec<u8>>) -> Resp {
+        self.send(
+            self.http
+                .post(format!("{}{path}", self.base))
+                .body(body.into()),
+        )
+        .await
+    }
+    pub async fn delete_path(&self, path: &str) -> Resp {
+        self.send(self.http.delete(format!("{}{path}", self.base)))
+            .await
+    }
 }
 
 /// The error and its causes, joined.

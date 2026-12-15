@@ -296,3 +296,64 @@ async fn authentication_metrics_are_exported() {
     assert_eq!(n.client("t-read").get("k", None).await.status, 404);
     n.node.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn snapshot_and_load_endpoints_need_the_admin_role() {
+    let n = AuthNode::start(&token_file(&["monitor", "read", "write", "admin"])).await;
+    let body = r#"{"name":"nightly"}"#;
+    let load = postcard::to_allocvec(&Vec::<tidedb_types::Record>::new()).unwrap();
+    for token in ["t-monitor", "t-read", "t-write"] {
+        let c = n.client(token);
+        assert_eq!(
+            c.post_body("/v1/admin/snapshots", body).await.status,
+            403,
+            "{token}"
+        );
+        assert_eq!(
+            c.get_path("/v1/admin/snapshots").await.status,
+            403,
+            "{token}"
+        );
+        assert_eq!(
+            c.get_path("/v1/admin/snapshots/nightly/MANIFEST")
+                .await
+                .status,
+            403,
+            "{token}"
+        );
+        assert_eq!(
+            c.delete_path("/v1/admin/snapshots/nightly").await.status,
+            403,
+            "{token}"
+        );
+        assert_eq!(
+            c.post_body("/v1/admin/load", load.clone()).await.status,
+            403,
+            "{token}"
+        );
+    }
+    assert_eq!(
+        n.anonymous().get_path("/v1/admin/snapshots").await.status,
+        401
+    );
+    let admin = n.client("t-admin");
+    assert_eq!(
+        admin.post_body("/v1/admin/snapshots", body).await.status,
+        201
+    );
+    assert_eq!(
+        admin
+            .get_path("/v1/admin/snapshots/nightly/MANIFEST")
+            .await
+            .status,
+        200
+    );
+    assert_eq!(admin.post_body("/v1/admin/load", load).await.status, 200);
+    assert_eq!(
+        admin
+            .delete_path("/v1/admin/snapshots/nightly")
+            .await
+            .status,
+        200
+    );
+}

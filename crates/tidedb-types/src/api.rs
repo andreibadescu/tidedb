@@ -82,3 +82,46 @@ pub struct OperationResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
+
+/// A file of a node snapshot: its path inside the snapshot (`MANIFEST`, `sst/000042.sst`) and
+/// its size.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotFileInfo {
+    pub path: String,
+    pub bytes: u64,
+}
+
+/// A node snapshot (`POST` and `GET /v1/admin/snapshots`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotInfo {
+    pub node_id: String,
+    pub name: String,
+    /// Creation time, in milliseconds since the Unix epoch.
+    pub created_ms: u64,
+    pub files: Vec<SnapshotFileInfo>,
+}
+
+/// Body of `POST /v1/admin/snapshots`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotRequest {
+    pub name: String,
+}
+
+/// Response to `POST /v1/admin/load`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoadResponse {
+    pub records: usize,
+}
+
+/// Largest body `POST /v1/admin/load` accepts.
+pub const MAX_LOAD_BYTES: usize = 16 * 1024 * 1024;
+
+/// Whether `name` can name a snapshot: 1 to 64 characters from `A-Z a-z 0-9 . _ -`, not
+/// starting with a dot (so it is never `.`, `..` or a hidden file).
+pub fn valid_snapshot_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}

@@ -8,6 +8,10 @@ pub enum RequestError {
     Invalid(String),
     #[error("{0}")]
     TooLarge(String),
+    #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
+    Conflict(String),
     #[error("{what}: {required} replicas required, {answered} answered")]
     InsufficientReplicas {
         what: &'static str,

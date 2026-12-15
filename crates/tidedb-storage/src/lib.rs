@@ -20,10 +20,11 @@ mod engine;
 mod error;
 mod manifest;
 pub mod memtable;
+pub mod snapshot;
 pub mod sstable;
 pub mod wal;
 
-pub use engine::{CompactionStats, Engine, EngineOptions, EngineStats};
+pub use engine::{CompactionStats, Engine, EngineOptions, EngineStats, SnapshotFile};
 pub use error::{Result, StorageError};
 pub use wal::SyncMode;
 
