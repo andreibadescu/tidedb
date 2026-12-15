@@ -458,6 +458,12 @@ Run on 2026-12-15 with the operator (`scripts/vm-check all`; same versions and t
 | Scale in to 3 | the script: 729 records handed over; 3 `up`, 1 `left` | `helm upgrade --set replicaCount=3` alone, while writing: Helm applied the StatefulSet at 4 and the TideDBCluster at 3; the operator decommissioned `tidedb-3` (1,170 records handed over), removed it and deleted `data-tidedb-3` in 10 s; 446 writes, **0 failed, 0 lost**; events `Decommissioning`, `PodRemoved`, `VolumeClaimDeleted`, `Decommissioned`; 3 `up`, 1 `left` |
 | Metrics | 9 `up` members summed over pods | 9 `up` members; 0 failed peer handshakes; token file valid on 3 pods; generated Secrets unchanged |
 
+Run again on 2026-12-15 after the operator was hardened (`scripts/vm-check k8s-secure`), passed in
+232 s: the operator was ready (its readiness probe now gates the rollout), the API server
+refused a status patch and a scale patch carrying an old `resourceVersion`, the operator scaled
+in from 4 to 3 in 10 s (1,203 records handed over; 433 writes, **0 failed, 0 lost**), and its
+pod was still ready with both probes and no restart at the end.
+
 ## Metrics reference
 
 Every node serves `GET /metrics` on its client port, in the Prometheus text format (version
