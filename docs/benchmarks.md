@@ -21,7 +21,7 @@ pessimistic.
 ## Storage engine (one node, no network)
 
 ```bash
-cargo run --release -p tidedb-storage --example storage_bench -- --records N --threads T --sync MODE
+scripts/dev cargo run --release -p tidedb-storage --example storage_bench -- --records N --threads T --sync MODE
 ```
 
 Values are 100 bytes. Reads are random keys from the written set.
@@ -93,11 +93,15 @@ keys, 64 concurrent clients.
 
 ## Reproduce
 
+The numbers above were measured natively on macOS before development moved into the
+container. Run the commands in a development container shell (`scripts/dev`); there they run on
+Linux in a VM with 2 CPUs and without `F_FULLFSYNC`, so expect different numbers.
+
 ```bash
-cargo build --release
+cargo build --release -p tidedb-node -p tidedb-cli
 cargo run --release -p tidedb-storage --example storage_bench -- --records 500000 --sync interval
 scripts/cluster.sh up            # or: TIDEDB_EXTRA_ARGS="--wal-sync interval" scripts/cluster.sh up
-target/release/tidedb bench --ops 50000 --concurrency 64 --write-ratio 0.5 \
+"$CARGO_TARGET_DIR/release/tidedb" bench --ops 50000 --concurrency 64 --write-ratio 0.5 \
   --nodes 127.0.0.1:7070,127.0.0.1:7080,127.0.0.1:7090
 scripts/cluster.sh clean
 ```

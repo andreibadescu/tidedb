@@ -55,16 +55,18 @@ accepting reads and writes. When the node returns, the others catch it up automa
 | Container (amd64 and arm64) | `docker run -e TIDEDB_ADVERTISE=localhost:7071 -p 127.0.0.1:7070:7070 ghcr.io/andreibadescu/tidedb:0.1.1` |
 | Kubernetes | `helm install tidedb deploy/helm/tidedb` (from a clone of this repository) |
 | Local stack with monitoring | `cd deploy/compose && docker compose up -d --wait` |
-| From source | `cargo build --release` (binaries in `target/release/`) |
+| From source | `scripts/dev cargo build --release` (in the development container; see [Development](#development)) |
 
 ## Quick start
 
-You need Rust (the toolchain is pinned in `rust-toolchain.toml`; `rustup` installs it).
+You need Git and a Docker engine (Colima on macOS). Everything else runs in the development
+container, so open a shell in it first:
 
 ```bash
-cargo build --release
+scripts/dev                           # a shell in the development container
+cargo build --release -p tidedb-node -p tidedb-cli
 scripts/cluster.sh up                 # 3 nodes: clients on 7070, 7080, 7090
-export PATH="$PWD/target/release:$PATH"
+export PATH="$CARGO_TARGET_DIR/release:$PATH"
 tidedb put user:42 '{"name":"Ada"}'
 tidedb get user:42
 tidedb cluster status
@@ -88,7 +90,7 @@ On Kubernetes:
 ```bash
 helm install tidedb deploy/helm/tidedb      # pulls ghcr.io/andreibadescu/tidedb
 helm test tidedb
-scripts/k8s-e2e.sh                    # full end-to-end test on a local kind cluster
+scripts/k8s-e2e.sh                    # full end-to-end test on kind (runs in CI; see Development)
 ```
 
 See [docs/deployment.md](docs/deployment.md) for the image, the chart, scaling, metrics, alert
@@ -96,9 +98,11 @@ runbooks and the CI/CD pipeline.
 
 ## 5-minute demo: a node fails and the cluster heals itself
 
+Run it in a development container shell (`scripts/dev`), after the build in the quick start.
+
 ```bash
 scripts/cluster.sh up
-export PATH="$PWD/target/release:$PATH"
+export PATH="$CARGO_TARGET_DIR/release:$PATH"
 
 # Write through node 1, read through node 3: any node can answer for any key.
 tidedb put user:42 '{"name":"Ada","lang":"Rust"}'
@@ -201,7 +205,9 @@ crates/
   tidedb-node/      membership, ring, coordinator, hints, repair, topology, HTTP APIs, tidedb-server
   tidedb-cli/       the tidedb CLI and load benchmark
 deploy/             docker compose, Helm chart, Prometheus alert rules, Grafana dashboard
-scripts/            local cluster, verification, image/compose/monitoring checks, kind e2e, scale-down
+scripts/            development container, local cluster, image/compose/monitoring checks, kind e2e, scale-down
+tools/dev/          the development container image (Dockerfile, pinned tool downloads)
+check, flow, quality  every project check (./check) and the gate for planned changes (./flow)
 .github/workflows/  CI/CD pipeline
 Dockerfile          container image
 docs/               architecture, operations, deployment, testing, benchmarks
@@ -210,16 +216,26 @@ openspec/           specs and change history
 
 ## Development
 
+Nothing is installed on the workstation beyond Git and a Docker engine (Colima on macOS).
+`scripts/dev` runs every development command in a container built from `tools/dev/`, with the
+Rust toolchain and every tool pinned by digest or checksum. It runs as a non-root user with no
+Linux capabilities and no network unless `--net` is given; the checkout is writable and its
+`.git` read-only. Commits are made and signed on the workstation.
+
 ```bash
-cargo test --workspace                          # unit, property and cluster tests (~30 s)
-cargo test -p tidedb-node --test chaos -- --ignored   # chaos test: random crashes under load
-cargo clippy --workspace --all-targets -- -D warnings
-cargo fmt --all --check
-scripts/check-dep-age.sh                        # every dependency at least 7 days old
-scripts/check-image.sh                          # image: non-root, read-only, health, graceful stop, size
-scripts/check-compose.sh                        # compose stack + failure demo + alert
-scripts/k8s-e2e.sh                              # Helm chart on kind: failures, rolling restart, scaling
+scripts/dev --net cargo fetch --locked          # download crates (the only step that needs network)
+scripts/dev ./check                             # fmt, clippy, shell/Dockerfile/chart/workflow lints, specs, build, all tests
+scripts/dev cargo test -p tidedb-node --test replication   # one test file
+scripts/dev cargo test -p tidedb-node --test chaos -- --ignored   # chaos test: random crashes under load
+scripts/dev --net ./check security              # also: every dependency 7+ days old, Trivy scans
+scripts/dev                                     # a shell in the container
+scripts/check-image.sh tidedb:local             # image behaviour (after docker buildx build --load -t tidedb:local .)
+scripts/dev ./flow NAME ready REVIEWED_SHA      # verify a reviewed OpenSpec change before archiving it
 ```
+
+The compose stack check (`scripts/check-compose.sh`) and the kind end-to-end test
+(`scripts/k8s-e2e.sh`) need several nodes and privileged containers, so they belong in a
+separate test VM; until it is added they run in CI only.
 
 ## Roadmap
 

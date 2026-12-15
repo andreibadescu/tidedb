@@ -4,23 +4,25 @@ Thanks for your interest. TideDB is a personal project, but issues and pull requ
 
 ## Build and test
 
-You need Rust (the exact toolchain is pinned in `rust-toolchain.toml`; `rustup` installs it
-automatically) and, for the container and Kubernetes checks, Docker, Helm and kind.
+You need Git and a Docker engine (Colima on macOS). Everything else (the Rust toolchain pinned
+in `rust-toolchain.toml`, Helm, the linters, Trivy, the OpenSpec CLI) is in the development
+container that `scripts/dev` builds from `tools/dev/` and runs without network unless `--net` is
+given.
 
 ```bash
-cargo build --workspace
-scripts/verify.sh            # formatting, clippy (-D warnings), all tests, dependency age
-scripts/cluster.sh up        # a local 3-node cluster to try changes by hand
+scripts/dev --net cargo fetch --locked   # download crates once
+scripts/dev ./check                      # formatting, clippy (-D warnings), lints, specs, build, all tests
+scripts/dev --net ./check security       # plus dependency age and Trivy scans
+scripts/dev                              # a shell; then scripts/cluster.sh up for a local 3-node cluster
 ```
 
 | Change touches | Also run |
 |---|---|
-| Dashboards, alerts or metrics | `scripts/check-monitoring.sh` |
+| Dashboards, alerts, metrics, the chart or workflows | covered by `./check` (monitoring check, `helm lint`, actionlint) |
 | `Dockerfile` | `docker buildx build --load -t tidedb:local . && scripts/check-image.sh` |
-| `deploy/compose/` | `scripts/check-compose.sh` |
-| `deploy/helm/` or Kubernetes behaviour | `helm lint --strict deploy/helm/tidedb && scripts/k8s-e2e.sh` |
-| `.github/workflows/` | `actionlint` (see docs/deployment.md#cicd) |
-| Replication, membership or repair | `cargo test -p tidedb-node --test chaos -- --ignored` |
+| `deploy/compose/` | `scripts/check-compose.sh` (CI until the test VM exists) |
+| `deploy/helm/` or Kubernetes behaviour | `scripts/k8s-e2e.sh` (CI until the test VM exists) |
+| Replication, membership or repair | `scripts/dev cargo test -p tidedb-node --test chaos -- --ignored` |
 
 CI runs all of this on every pull request (see `.github/workflows/ci.yml`).
 
@@ -29,8 +31,9 @@ CI runs all of this on every pull request (see `.github/workflows/ci.yml`).
 Behaviour is specified with [OpenSpec](https://github.com/Fission-AI/OpenSpec): the current
 requirements and their scenarios live in `openspec/specs/`, and every change that alters behaviour
 starts as a proposal in `openspec/changes/<name>/` (proposal, spec delta, design, tasks). When it
-is implemented, every new scenario gets a test (mapped in `docs/testing.md`) and the change is
-archived into the specs. Small fixes and documentation changes don't need a proposal.
+is implemented, every new scenario gets a test (mapped in `docs/testing.md`) and a PASS evidence
+row in the change's `tasks.md`; after an independent review, `scripts/dev ./flow NAME ready SHA`
+verifies the reviewed commit and the change is archived into the specs. Small fixes and documentation changes don't need a proposal.
 
 ## Conventions
 

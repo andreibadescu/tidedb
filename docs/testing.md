@@ -19,13 +19,16 @@ sleeps, and use fast timings: 50 ms gossip, 600 ms failure timeout.
 
 ## Running
 
+Tests run in the development container (`scripts/dev`, see the README's Development section),
+which passes `TIDEDB_TEST_LOG`, `CHAOS_SEED` and `CHAOS_SECS` through.
+
 ```bash
-scripts/verify.sh                                            # everything below except chaos
-cargo test --workspace                                       # all tests, about 30 s
-cargo test -p tidedb-node --test replication                 # one area
-TIDEDB_TEST_LOG=debug cargo test -p tidedb-node --test hints # with node logs
-cargo test -p tidedb-node --test chaos -- --ignored --nocapture
-CHAOS_SEED=3694079485880957911 CHAOS_SECS=60 cargo test -p tidedb-node --test chaos -- --ignored --nocapture
+scripts/dev ./check                                                      # every check and test except chaos
+scripts/dev cargo test --workspace                                       # all tests, about 20 s
+scripts/dev cargo test -p tidedb-node --test replication                 # one area
+TIDEDB_TEST_LOG=debug scripts/dev cargo test -p tidedb-node --test hints # with node logs
+scripts/dev cargo test -p tidedb-node --test chaos -- --ignored --nocapture
+CHAOS_SEED=3694079485880957911 CHAOS_SECS=60 scripts/dev cargo test -p tidedb-node --test chaos -- --ignored --nocapture
 ```
 
 ## Tests that were checked to catch bugs

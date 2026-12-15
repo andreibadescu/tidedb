@@ -5,9 +5,11 @@ How to run, configure and look after TideDB nodes. To learn how the system works
 
 ## Running a single node
 
+From a source checkout, in a development container shell (`scripts/dev`):
+
 ```bash
-cargo build --release
-./target/release/tidedb-server --data-dir ./data/node1
+cargo build --release -p tidedb-node -p tidedb-cli
+"$CARGO_TARGET_DIR/release/tidedb-server" --data-dir ./data/node1
 ```
 
 The node listens for clients on `127.0.0.1:7070` and for other nodes on `127.0.0.1:7071`.

@@ -232,7 +232,7 @@ each key.
   crashes against both the engine and a plain in-memory map, and they must agree after every
   step. With the tombstone safety rule deliberately disabled, the test fails, which shows it
   can catch that bug.
-- A micro-benchmark: `cargo run --release -p tidedb-storage --example storage_bench`.
+- A micro-benchmark: `scripts/dev cargo run --release -p tidedb-storage --example storage_bench`.
 
 Code: `crates/tidedb-storage/src/`.
 
