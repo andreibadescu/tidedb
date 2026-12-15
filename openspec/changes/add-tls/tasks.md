@@ -13,7 +13,8 @@
 ## 3. Image and chart
 
 - [ ] 3.1 Set the target C compiler in the Dockerfile's cross build and make the health check use `TIDEDB_NODE`; verify the image builds for arm64 and amd64, `scripts/check-image.sh` passes, and a TLS container becomes healthy
-- [ ] 3.2 Add `tls.*` to the chart (generated or existing Secret, env, probes, `helm test`, ServiceMonitor, annotations) and `--tls` to `scripts/k8s-e2e.sh` with a pod-proxy metrics scrape, a lock pre-check in `scripts/vm-check` and its `k8s-tls` mode; verify `helm template` and `scripts/vm-check k8s-tls`
+- [ ] 3.2 Make `scripts/vm delete` delete the VM's data disk and `scripts/vm-check` check the lock (`scripts/vm lock-free`) before building; verify with a lock held by another owner and an empty disk list after `scripts/vm delete`
+- [ ] 3.3 Add `tls.*` to the chart (generated or existing Secret, env, probes, `helm test`, ServiceMonitor, annotations) and `--tls` to `scripts/k8s-e2e.sh` with a pod-proxy metrics scrape, and the `k8s-tls` mode of `scripts/vm-check`; verify `helm template` and `scripts/vm-check k8s-tls`
 
 ## 4. Documentation
 

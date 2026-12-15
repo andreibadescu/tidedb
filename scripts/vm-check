@@ -18,6 +18,8 @@ esac
 image=tidedb:e2e
 
 scripts/disk-check 10
+# Fail before the image build if another project holds the lock; scripts/vm up takes it later.
+scripts/vm lock-free
 echo "==> build $image in the default VM" >&2
 log=$(mktemp "${TMPDIR:-/tmp}/tidedb-build.XXXXXX")
 if ! docker buildx build --load -t "$image" . >"$log" 2>&1; then

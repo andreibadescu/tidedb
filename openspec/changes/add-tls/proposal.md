@@ -27,6 +27,9 @@ first gap before TideDB could hold data that matters.
   generates once and keeps across upgrades; probes, the `helm test` pod, the CLI inside pods and
   the ServiceMonitor switch to HTTPS. `scripts/k8s-e2e.sh --tls` runs the end-to-end test that
   way, in the test VM.
+- **Test VM:** `scripts/vm-check k8s-tls` runs the TLS end-to-end test; `scripts/vm-check`
+  checks the test-VM lock before building the image, and `scripts/vm delete` also deletes the
+  VM's data disk.
 - **Build:** the TLS library uses `ring`, which contains C and assembly, so the image's
   cross-compiling build stage also sets the C compiler for the target.
 - Docs: configuration, how TLS works in TideDB and how to set it up and rotate certificates.

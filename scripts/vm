@@ -1,6 +1,6 @@
 #!/bin/sh
 # The disposable test VM for multi-node and privileged checks (the compose stack, kind):
-#   scripts/vm up | down | delete | ssh [COMMAND...] | sync | load IMAGE
+#   scripts/vm up | down | delete | lock-free | ssh [COMMAND...] | sync | load IMAGE
 # It holds the machine-wide test-VM lock while it exists (see ~/p/stack/AGENTS.md), has no
 # folders shared from the workstation, no port forwarding, no SSH config entry, and never
 # becomes the active Docker context. Files and images go in over `colima ssh` stdin, checked.
@@ -107,12 +107,20 @@ case "${1-}" in
         ;;
     down) colima stop -p "$profile" ;;
     delete)
-        if exists; then colima delete -p "$profile" --force; fi
+        # --data: also delete the VM's data disk, which Colima otherwise keeps.
+        if exists; then colima delete -p "$profile" --force --data; fi
         if [ -d "$lock" ] && ! ours; then
             echo "Test VM $profile is gone; the test-VM lock belongs to $(owner) and was left in place."
         else
             release_lock
             echo "Test VM $profile is gone and the test-VM lock is released."
+        fi
+        ;;
+    lock-free)
+        # Exits 1 if another project holds the test-VM lock (TideDB's own lock counts as free).
+        if [ -d "$lock" ] && ! ours; then
+            echo "The test-VM lock is held by: $(owner). Retry when it is released." >&2
+            exit 1
         fi
         ;;
     ssh)
@@ -152,7 +160,7 @@ got=$(sha256sum "$f" | cut -d" " -f1); echo "Image archive sha256 $got (test VM)
 docker load -q -i "$f"' sh "$sum" < "$archive"
         ;;
     *)
-        echo 'Usage: scripts/vm up | down | delete | ssh [COMMAND...] | sync | load IMAGE' >&2
+        echo 'Usage: scripts/vm up | down | delete | lock-free | ssh [COMMAND...] | sync | load IMAGE' >&2
         exit 2
         ;;
 esac

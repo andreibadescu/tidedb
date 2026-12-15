@@ -21,6 +21,13 @@ linker. Versions (all published at least 7 days before this change): rustls 0.23
 tokio-rustls 0.26.6, rcgen 0.14.12 (certificate generation), ring 0.17.14. TLS 1.2 and 1.3 are
 allowed (rustls's defaults); everything older is not.
 
+rustls 0.23.48 marks its ring provider deprecated because ring has no post-quantum key
+exchange (a key exchange that a future quantum computer could not break, which matters for
+recorded traffic that someone may try to decrypt years later). TideDB keeps ring for now, with
+the deprecation allowed in exactly one place (`tls::provider`) and in the CLI: the classic key
+exchange it offers (X25519, P-256) is secure against today's attackers, and moving to a
+post-quantum provider is a separate decision with the C build cost above.
+
 ### One setting, three files
 
 | Setting | Meaning |
@@ -66,11 +73,15 @@ Graceful drain and the test cluster's "crash" (aborting the task) behave as befo
 
 ### Clients
 
-`tidedb_node::tls::install_crypto_provider()` installs `ring` as the process-wide rustls
-provider; the server binary, the CLI and the peer transport call it, because `reqwest` without
-a built-in provider needs one even for plain HTTP. The CLI accepts `https://` addresses
-(plain `host:port` still means HTTP). `--ca-cert FILE` adds a private CA to the trusted roots;
-without it, the system's roots are used through `rustls-platform-verifier`.
+`reqwest` without a built-in provider needs a TLS configuration even for plain HTTP, and its
+default one loads the system's certificates, which the slim runtime image does not have (so
+building the client would fail). Every client that only talks plain HTTP (the peer transport
+without `--tls peer`, the CLI and the benchmark against `http://` addresses, the tests) is
+therefore given a rustls configuration that trusts nothing. The node's TLS configurations name
+the ring provider explicitly; the CLI installs ring as the process-wide default for `reqwest`'s
+HTTPS path. The CLI accepts `https://` addresses (plain `host:port` still means HTTP).
+`--ca-cert FILE` adds a private CA to the system's trusted roots (`rustls-platform-verifier`);
+without system roots (the image), HTTPS works only with `--ca-cert`.
 
 `tidedb certs ca --out DIR` writes `ca.crt` and `ca.key`; `tidedb certs node --ca DIR --out DIR
 --name NAME --host H...` writes `NAME.crt` and `NAME.key` signed by that CA, with every `--host`
@@ -98,8 +109,11 @@ annotation-based scraping gets `prometheus.io/scheme: https`.
 `scripts/k8s-e2e.sh --tls` installs with `tls.enabled=true`, runs its client pod with the CA
 and `TIDEDB_NODE=https://...`, and scrapes metrics through the API server's pod proxy
 (`pods/https:NAME:7070/proxy/metrics`), which works in both modes. `scripts/vm-check k8s-tls`
-runs it in the test VM. Before taking the lock, `scripts/vm-check` now checks that the lock is
-free, so a held lock no longer costs an image build (review note on `add-test-vm`).
+runs it in the test VM. Before building the image, `scripts/vm-check` runs `scripts/vm
+lock-free`, so a lock held by another project no longer costs an image build (review note on
+`add-test-vm`). `scripts/vm delete` also passes `--data` to `colima delete`, which otherwise
+keeps the VM's data disk (several GB on a tight Mac disk); one such leftover was found while
+working on this change.
 
 ## Risks
 
