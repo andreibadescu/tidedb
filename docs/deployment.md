@@ -255,9 +255,12 @@ StatefulSet's replica count:
   reports ready. The phase is `ScalingOut` until every pod is ready.
 - **In:** it removes one pod at a time, the highest first. It records the pod and its node in
   the resource's status, sends `POST /v1/admin/decommission` to that node, waits until the
-  cluster lists it as `left`, lowers the replica count by one and deletes the pod's volume claim,
-  so a later scale-out starts a fresh node. The phase is `ScalingIn`, and events
-  (`Decommissioning`, `PodRemoved`, `VolumeClaimDeleted`, `Decommissioned`) record each step.
+  cluster lists it as `left`, lowers the replica count by one and deletes the pod's volume
+  claims, so a later scale-out starts a fresh node. The claims are the ones Kubernetes created
+  from the StatefulSet's `volumeClaimTemplates`, named `<template>-<statefulset>-<ordinal>`
+  (`data-tidedb-3` with this chart); a claim with any other name is never deleted. The phase is
+  `ScalingIn`, and events (`Decommissioning`, `PodRemoved`, one `VolumeClaimDeleted` per claim,
+  `Decommissioned`) record each step.
 - **Waiting:** it starts a decommission only while every pod is ready, every other node is `up`,
   no node is joining or leaving and no rollout is running. Otherwise the phase is `Waiting` and
   the message says why, for example `waiting until node 4f2a9c1e (tidedb-1...) is up; it is
@@ -270,6 +273,20 @@ StatefulSet's replica count:
 - **Restarts:** the operator reads everything again on each pass (every 2 seconds while busy,
   30 when stable), and the node finishes a decommission even if the operator that asked goes
   away, so restarting the operator at any point is safe.
+- **Concurrent changes:** every object in Kubernetes has a `resourceVersion` that changes with
+  every change to it. The operator's status writes and replica-count changes carry the version
+  it read, so the API server refuses them (`409 Conflict`) if the object changed in between:
+  someone raised `replicaCount` just as the operator was about to record a decommission, ran
+  `kubectl scale`, or a second operator from an interrupted upgrade is still running. The
+  operator then drops that step, logs `a write was refused; looking again` and starts a new
+  pass half a second later from fresh data. Because it records a decommission before it sends
+  the request, a refused record means the request is never sent.
+- **Health:** the operator serves `GET /health/live` and `GET /health/ready` on port 8080.
+  Live fails only when a pass has been running for more than 5 minutes (stuck), and Kubernetes
+  then restarts the operator, which is safe. Ready fails before the first pass and after a
+  failed one (for example without the CRD, its resource or its rights), with the error in the
+  answer, so `kubectl get deployment tidedb-operator` shows whether the operator can work.
+  Down nodes do not make it unready: the resource's status reports them.
 
 On upgrade the chart renders the StatefulSet's live replica count (Helm's `lookup`), so Helm
 itself never removes a pod; it only changes the `TideDBCluster`. `kubectl scale tidedbcluster
@@ -364,8 +381,10 @@ request without a token gets `401` and that the monitor token can read metrics b
 (`403`), adds a new token to the Secret's token file and waits until every pod accepts it
 without a restart, checks that the refusals were counted, and at the end that the token Secret (with
 the added token) was not changed by the upgrades. With `--operator` it installs with
-`operator.enabled=true`, checks that the API server refuses `replicas: 0`, and scales with
-`helm upgrade` alone (see step 7). `scripts/vm-check k8s-secure` and the second CI job run
+`operator.enabled=true`, checks that the API server refuses `replicas: 0` and refuses status and
+scale patches that carry an old `resourceVersion` (server-side dry runs), and scales with
+`helm upgrade` alone (see step 7); at the end the operator pod must have both probes, be ready
+and not have restarted. `scripts/vm-check k8s-secure` and the second CI job run
 `--tls --auth --operator`; the plain run keeps testing the scale-down script. Metrics are read
 with `tidedb metrics` inside each pod, which works in every mode (the API server's pod proxy
 would drop the token):
@@ -384,7 +403,8 @@ would drop the token):
    `replicaCount=3` while a client writes at quorum. The manifest Helm applied must keep the
    StatefulSet at 4 (the live count) and set the TideDBCluster to 3; the operator must reach
    `Stable` with 3 replicas, delete the volume claim of `tidedb-3` and record its events; no
-   write may fail and every acknowledged write must be readable.
+   write may fail and every acknowledged write must be readable. The operator pod must still be
+   ready, with no restart.
 8. Check the metrics of every pod.
 
 Run on 2026-12-14 (kind v0.33.0, Kubernetes v1.37.0, one node, Docker VM with 2 CPUs and

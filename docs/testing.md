@@ -12,7 +12,7 @@ below.
 | Model-based property test | `crates/tidedb-storage/tests/model.rs` | 256 random sequences of puts, deletes, flushes, compactions, restarts and crashes; the engine must agree with a plain in-memory map after every step |
 | Cluster tests | `crates/tidedb-node/tests/*.rs` | several real nodes in one test process (`tests/common/cluster.rs`), with their own data directories and ports; nodes can be crashed (every task and connection dropped, nothing flushed), stopped, restarted, moved to new ports and cut off by a simulated network partition |
 | Process tests | `crates/tidedb-node/tests/process.rs`, `crates/tidedb-cli/tests/cli.rs` | the real `tidedb-server` and `tidedb` binaries: flags and env vars, exit codes, JSON logs, SIGTERM |
-| Operator tests | `crates/tidedb-operator/src/plan.rs` (decision rules), `crates/tidedb-operator/tests/operator.rs` | the operator's real reconcile loop and HTTP client against real in-process nodes, with an in-memory Kubernetes API: lowering the fake StatefulSet stops the highest nodes, raising it starts new ones, and each pod keeps its data directory until the operator deletes its volume claim |
+| Operator tests | `crates/tidedb-operator/src/plan.rs` (decision rules), `crates/tidedb-operator/tests/operator.rs`, `tests/reference.rs` | the operator's real reconcile loop and HTTP client against real in-process nodes, with an in-memory Kubernetes API: lowering the fake StatefulSet stops the highest nodes, raising it starts new ones, each pod keeps its data directory until the operator deletes its volume claims, and, like the API server, the fake refuses writes based on an old `resourceVersion`; hooks act as another writer between the operator's read and its write. The health endpoints are tested over HTTP |
 | Chaos test | `crates/tidedb-node/tests/chaos.rs` (ignored by default) | 6 writers at `quorum` against 5 nodes while nodes are crashed and restarted at random for 20 s; afterwards every acknowledged write must read back with its value or a newer one |
 
 Cluster tests wait for conditions with deadlines ("eventually within 10 s"), never with fixed
@@ -53,6 +53,10 @@ temporarily broken on purpose (a "mutation") to confirm the test fails, then res
 | A decommission finishes when its client disconnects | the request handler runs the decommission itself | `a_decommission_finishes_when_its_client_disconnects` fails (the node never becomes `left`) and `a_repeated_decommission_request_waits_for_the_running_one` fails ("node is leaving") |
 | The operator decommissions a node before removing its pod | scale-in lowers the StatefulSet straight to `spec.replicas` | `scale_in_by_one` fails (the removed node is not `left` on node 0) and 6 more operator tests fail |
 | The operator's pods are never selected by the nodes' Services | the operator gets the nodes' name label | `scripts/check-chart.sh` fails |
+| The operator never records a decommission from a stale read of the resource | the status write uses the version read again just before writing (last writer wins) | `a_resource_changed_during_a_pass_is_not_acted_on` fails (the pass goes on instead of looking again) |
+| The operator never overwrites someone else's replica count | the scale uses the StatefulSet's version read again just before writing | `a_statefulset_changed_during_a_pass_is_not_overwritten` fails (the StatefulSet has 3 replicas instead of the other writer's 5) |
+| The operator deletes the claims the StatefulSet's templates name, and no other | the claims are listed for the template `data` whatever the StatefulSet says | `claims_follow_the_statefulset_templates` fails (it deletes `data-tidedb-3`, keeps `store-` and `logs-tidedb-3`, and never settles) |
+| Every dependency licence is on the allow-list | `Zlib` removed from `deny.toml` | `cargo deny check licenses` fails, naming `foldhash` |
 
 Two of these checks found real problems in the tests themselves (the first property test
 version could not reach the purge path, and the clock-skew harness was not passing the
@@ -378,3 +382,33 @@ These come from the `add-scale-in-operator` change.
 | Client disconnects during a decommission | `tidedb-node/tests/topology.rs::a_decommission_finishes_when_its_client_disconnects` |
 | Repeated decommission request | `tidedb-node/tests/topology.rs::a_repeated_decommission_request_waits_for_the_running_one` |
 | Build from a clean checkout | `scripts/check-image.sh` (step 6: the three binaries, no toolchain) |
+
+## Operator hardening scenarios
+
+These come from the `harden-operator` change.
+
+### kubernetes-operator (changed: claims named by the StatefulSet, writes based on a current read, health)
+
+| Scenario | Test |
+|---|---|
+| Scale in by one | `tidedb-operator/tests/operator.rs::scale_in_by_one` |
+| Scale in by two | `tidedb-operator/tests/operator.rs::scale_in_by_two` |
+| Claims named by the StatefulSet's templates | `tidedb-operator/tests/operator.rs::claims_follow_the_statefulset_templates`, `src/k8s.rs::claim_names`, `src/plan.rs::every_claim_of_the_removed_pod_is_deleted` |
+| Resource changed during a pass | `tidedb-operator/tests/operator.rs::a_resource_changed_during_a_pass_is_not_acted_on`, `src/k8s.rs::writes_carry_the_resource_version` |
+| StatefulSet changed during a pass | `tidedb-operator/tests/operator.rs::a_statefulset_changed_during_a_pass_is_not_overwritten`, `src/k8s.rs::writes_carry_the_resource_version` |
+| Stale writes refused on Kubernetes | `scripts/k8s-e2e.sh --operator` (stale status and scale patches, server-side dry run) |
+| Readiness follows the last pass | `tidedb-operator/tests/operator.rs::readiness_follows_the_last_pass`, `src/health.rs::ready_follows_the_last_pass` |
+| Stuck pass fails liveness | `tidedb-operator/tests/operator.rs::a_stuck_pass_fails_liveness`, `src/health.rs::a_stuck_pass_fails_liveness_until_it_ends` |
+| Operator flags match the binary | `tidedb-operator/tests/reference.rs::operator_flags_match_the_docs` |
+
+### kubernetes-deployment, development-environment, ci-pipeline (hardening additions)
+
+| Scenario | Verification |
+|---|---|
+| Chart renders the operator probes | `scripts/check-chart.sh` |
+| Operator ready on kind | `scripts/k8s-e2e.sh --tls --auth --operator` (`scripts/vm-check k8s-secure`) |
+| Tools from the pinned image | `scripts/dev sh -c` printing each tool's version |
+| Rebuilt when inputs change | `scripts/dev` after a change to `tools/dev/fetch.sh` |
+| Licence outside the allow-list refused | `cargo deny check licenses` with a licence removed from `deny.toml` |
+| Known vulnerability refused | `scripts/dev --net ./check security` (it failed on `serde_json` 1.0.156 and passes with 1.0.157) |
+| Dependency policy step | actionlint (in `./check`) and the CI check job's cargo-deny step |

@@ -48,6 +48,15 @@ read-only root filesystem, images are scanned with Trivy in CI (the build fails 
 critical or high findings) and carry SBOM and provenance attestations, dependencies are pinned
 and must be at least 7 days old, and GitHub Actions are pinned by commit SHA.
 
+**Dependencies.** `scripts/dev --net ./check security` and the CI check job run cargo-deny with
+`deny.toml` on every package in `Cargo.lock`: its licence must be on a short list of permissive
+licences (Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-3-Clause, BSL-1.0, ISC, MIT,
+Unicode-3.0, Zlib), it must have no RustSec advisory (vulnerability, unsound, unmaintained or
+yanked) unless `deny.toml` ignores that advisory with a reason, and it must come from crates.io.
+A new licence or an ignored advisory is a reviewed change to `deny.toml`. The check reads the
+current advisory database, so a commit that passed can fail later when an advisory is published;
+the fix is an update (still at least 7 days old) or a documented exception.
+
 ## Supported versions
 
 Only the latest release receives fixes.

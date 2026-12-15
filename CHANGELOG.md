@@ -46,6 +46,20 @@ and the project uses [semantic versioning](https://semver.org/).
 - The CLI warns when its token file can be read by other users; an empty `TIDEDB_TOKEN` counts
   as unset.
 - `scripts/vm-check` takes the test-VM lock before it builds the image.
+- **Operator hardening:** status and replica-count writes carry the `resourceVersion` the
+  operator read, so a change made meanwhile (a raised `spec.replicas`, a `kubectl scale`, a
+  second operator) is never overwritten or acted on; the operator looks again instead. Volume
+  claims are matched by the StatefulSet's `volumeClaimTemplates` (every claim of a removed pod
+  is deleted, whatever the template names). `tidedb-operator run --health-listen` serves
+  `/health/live` and `/health/ready`, and the chart gives the operator liveness and readiness
+  probes.
+- **Dependency policy:** `./check security` and CI check every crate with cargo-deny
+  (`deny.toml`): permissive licences only, no RustSec advisories, crates.io only.
+
+### Security
+
+- `serde_json` 1.0.157 fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650, found by the new
+  dependency check.
 
 ## [0.1.1] - 2026-12-14
 

@@ -247,7 +247,7 @@ scripts/dev --net cargo fetch --locked          # download crates (the only step
 scripts/dev ./check                             # fmt, clippy, shell/Dockerfile/chart/workflow lints, specs, build, all tests
 scripts/dev cargo test -p tidedb-node --test replication   # one test file
 scripts/dev cargo test -p tidedb-node --test chaos -- --ignored   # chaos test: random crashes under load
-scripts/dev --net ./check security              # also: every dependency 7+ days old, Trivy scans
+scripts/dev --net ./check security              # also: every dependency 7+ days old, licences and advisories, Trivy scans
 scripts/dev                                     # a shell in the container
 scripts/check-image.sh tidedb:local             # image behaviour (after docker buildx build --load -t tidedb:local .)
 scripts/dev ./flow NAME ready REVIEWED_SHA      # verify a reviewed OpenSpec change before archiving it

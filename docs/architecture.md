@@ -597,9 +597,18 @@ state again: the resource, the StatefulSet, its volume claims and the member lis
 `GET /v1/cluster`. Then a pure decision function picks one step: raise the replica count;
 choose the highest pod and record it with its node ID in the resource's status; send it the
 decommission request; once the node is `left`, lower the replica count by one; delete the
-pod's volume claim; or wait and say why. Because every pass starts from what it reads, and the
+pod's volume claims; or wait and say why. Because every pass starts from what it reads, and the
 one choice it cannot read back (which node it picked) is stored in the status first, the
 operator can be restarted at any point.
+
+Reading first and writing afterwards leaves a gap: someone may change the resource or the
+StatefulSet in between. Kubernetes closes it with *optimistic concurrency*. Every object has a
+`resourceVersion` that changes with every change; a write can say which version it was based
+on, and the API server refuses it if the object has moved on. Nothing is locked: a writer that
+lost the race finds out and tries again with fresh data. The operator's status writes and
+replica-count changes all carry the version it read, so it never records a decommission for a
+`spec.replicas` that was just raised, and never lowers a replica count that someone else just
+changed; it simply starts a new pass.
 
 Matching pods to nodes uses the advertised address (`tidedb-3.tidedb-peer...` belongs to pod
 `tidedb-3`). After a scale-in and a new scale-out the member list can hold the old `left` node

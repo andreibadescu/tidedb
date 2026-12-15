@@ -25,7 +25,7 @@ because the Colima VM is shared with other projects. Commit and sign on the work
 scripts/dev --net cargo fetch --locked       # after changing dependencies (the only step with network)
 scripts/dev ./check                          # every check: run before committing
 scripts/dev ./check style                    # formatting and lints only, while working
-scripts/dev --net ./check security           # also the dependency-age rule and Trivy scans
+scripts/dev --net ./check security           # also the dependency-age rule, cargo-deny (deny.toml) and Trivy scans
 scripts/dev cargo test -p tidedb-node --test replication   # one integration test file
 TIDEDB_TEST_LOG=debug scripts/dev cargo test -p tidedb-node --test hints   # node logs in cluster tests
 scripts/dev cargo test -p tidedb-node --test chaos -- --ignored --nocapture # chaos (CHAOS_SEED, CHAOS_SECS)
@@ -44,7 +44,8 @@ command, not on grepped output.
 
 - Pin every direct dependency with `=` to a version published at least 7 days earlier, and run
   `scripts/dev --net ./check security` after `scripts/dev --net cargo update` (pin offenders back
-  with `cargo update -p <crate> --precise <version>`). Pin images by multi-architecture index
+  with `cargo update -p <crate> --precise <version>`). It also runs cargo-deny: a new licence or an
+  ignored advisory needs a line with a reason in `deny.toml`. Pin images by multi-architecture index
   digest, tools by SHA-256 and actions by commit SHA; new tools and images must be 7+ days old.
 - Explain database concepts in plain words in docs and module comments; the docs are written for
   readers new to databases.
