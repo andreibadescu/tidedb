@@ -520,7 +520,7 @@ spec:
           securityContext: {runAsNonRoot: true, runAsUser: 10001}
           containers:
             - name: backup
-              image: ghcr.io/andreibadescu/tidedb:main   # backups are not in a release yet
+              image: ghcr.io/andreibadescu/tidedb:0.3.0
               command: [tidedb, cluster, snapshot, --to, s3://my-backups/tidedb/prod]
               env:
                 - {name: TIDEDB_NODE, value: "http://tidedb:7070"}

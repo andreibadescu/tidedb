@@ -2587,7 +2587,7 @@ dependencies = [
 
 [[package]]
 name = "tidedb-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2611,7 +2611,7 @@ dependencies = [
 
 [[package]]
 name = "tidedb-node"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2643,7 +2643,7 @@ dependencies = [
 
 [[package]]
 name = "tidedb-operator"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2667,7 +2667,7 @@ dependencies = [
 
 [[package]]
 name = "tidedb-storage"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "crc32fast",
  "postcard",
@@ -2684,7 +2684,7 @@ dependencies = [
 
 [[package]]
 name = "tidedb-types"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",

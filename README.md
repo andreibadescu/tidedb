@@ -55,7 +55,7 @@ accepting reads and writes. When the node returns, the others catch it up automa
 
 | How | Command |
 |---|---|
-| Container (amd64 and arm64) | `docker run -e TIDEDB_ADVERTISE=localhost:7071 -p 127.0.0.1:7070:7070 ghcr.io/andreibadescu/tidedb:0.2.0` |
+| Container (amd64 and arm64) | `docker run -e TIDEDB_ADVERTISE=localhost:7071 -p 127.0.0.1:7070:7070 ghcr.io/andreibadescu/tidedb:0.3.0` |
 | Kubernetes | `helm install tidedb deploy/helm/tidedb` (from a clone of this repository) |
 | Local stack with monitoring | `cd deploy/compose && docker compose up -d --wait` |
 | From source | `scripts/dev cargo build --release` (in the development container; see [Development](#development)) |
@@ -278,9 +278,6 @@ scripts/vm delete                               # clean up after --keep or an in
 Possible next steps, roughly in order of value. Each behaviour change would be planned as an
 OpenSpec change first.
 
-- **Release 0.3.0.** The unreleased work (zones, regions and `local_quorum`, paged scans, backups
-  and restore, the remembered member list) is on `main` and tested; a signed `v0.3.0` tag would
-  publish a versioned image, so the chart and the docs need not point at `main`.
 - **Zones from node labels without the race.** Kubernetes copies the topology labels onto a pod
   only when it is bound, so a pod bound before its node is labelled pins an empty zone (see
   [docs/deployment.md](docs/deployment.md#zones-and-regions-in-the-chart)). An opt-in setting

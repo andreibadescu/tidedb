@@ -58,7 +58,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
        "target/$target/release/tidedb-operator" /out/
 
 FROM ${RUNTIME_IMAGE}
-ARG VERSION=0.2.0
+ARG VERSION=0.3.0
 LABEL org.opencontainers.image.title="TideDB" \
       org.opencontainers.image.description="A distributed, leaderless key-value database written in Rust" \
       org.opencontainers.image.version="${VERSION}" \
